@@ -39,6 +39,7 @@ bash setup.sh --package "%{buildroot}"
 
 %files
 %license LICENSE
+%dir /opt/openfactory
 /opt/openfactory/cloud-scraper/
 %{_datadir}/applications/cloud-scraper.desktop
 %{_bindir}/cloud-scraper
