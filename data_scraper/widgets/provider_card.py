@@ -5,7 +5,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Gtk, Adw, GObject, Gdk
+from gi.repository import Gtk, GObject, Gdk
 
 from data_scraper.providers.base import BaseProvider, DataType
 from data_scraper.widgets.data_type_row import DataTypeRow
@@ -48,7 +48,7 @@ def _ensure_css():
     if _css_loaded:
         return
     css = Gtk.CssProvider()
-    css.load_from_string(_CARD_CSS)
+    css.load_from_data(_CARD_CSS.encode())
     Gtk.StyleContext.add_provider_for_display(
         Gdk.Display.get_default(),
         css,
@@ -99,7 +99,7 @@ class ProviderCard(Gtk.Box):
         inner.append(header)
 
         # Provider icon
-        icon_name = PROVIDER_ICONS.get(provider.name, "cloud-symbolic")
+        icon_name = PROVIDER_ICONS.get(provider.name, provider.icon_name or "cloud-symbolic")
         icon = Gtk.Image.new_from_icon_name(icon_name)
         icon.set_pixel_size(28)
         icon.set_opacity(0.7)
@@ -124,7 +124,7 @@ class ProviderCard(Gtk.Box):
             badge.set_valign(Gtk.Align.CENTER)
             name_box.append(badge)
 
-        self._status_label = Gtk.Label(xalign=0)
+        self._status_label = Gtk.Label(xalign=0, wrap=True)
         self._status_label.add_css_class("provider-status")
         info.append(self._status_label)
 
@@ -179,6 +179,9 @@ class ProviderCard(Gtk.Box):
 
     def refresh(self):
         self._update_ui()
+
+    def set_status(self, text: str):
+        self._status_label.set_text(text)
 
     def get_selected_data_types(self) -> list[DataType]:
         return [dt for dt, row in self._data_type_rows.items() if row.active]

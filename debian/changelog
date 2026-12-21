@@ -1,7 +1,13 @@
+cloud-scraper (0.2.0) stable; urgency=medium
+
+  * Add Composio Gmail export and stage provider SDKs offline.
+
+ -- OpenFactory <dev@openfactory.tech>  Mon, 21 Dec 2026 15:00:00 +0000
+
 cloud-scraper (0.1.0) stable; urgency=medium
 
   * Initial release
   * Cloud data export GUI for Google, Microsoft, and Apple
   * GTK4/libadwaita interface with provider cards
 
- -- OpenFactory <dev@openfactory.tech>  Sat, 08 Mar 2026 12:00:00 +0000
+ -- OpenFactory <dev@openfactory.tech>  Sun, 08 Mar 2026 12:00:00 +0000

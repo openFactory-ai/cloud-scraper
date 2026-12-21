@@ -21,7 +21,10 @@ def store_token(provider: str, token_data: dict) -> None:
     if not HAS_KEYRING:
         log.warning("keyring not available — tokens will not persist across sessions")
         return
-    keyring.set_password(_SERVICE, provider, json.dumps(token_data))
+    try:
+        keyring.set_password(_SERVICE, provider, json.dumps(token_data))
+    except keyring.errors.KeyringError:
+        log.warning("Desktop keyring unavailable for %s. Sign in again next session.", provider)
 
 
 def load_token(provider: str) -> dict | None:

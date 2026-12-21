@@ -13,15 +13,16 @@
 
 ## Features
 
-- **Google** — Gmail, Contacts, Calendar, Drive, Photos
+- **Gmail via Composio** — use your OpenFactory account to export Gmail as JSON
+- **Google** — Gmail, Contacts, Calendar, Drive, experimental Photos
 - **Microsoft** — Outlook Mail, Contacts, Calendar, OneDrive
 - **Apple** *(experimental)* — Contacts, Calendar, iCloud Drive
 
-Connect to one or more providers, select the data types you want, and export everything to a local folder. No data leaves your machine — exports go straight to disk.
+Connect to a provider, select the data types you want and choose a local destination. For Gmail via Composio, the messages pass through Composio and OpenFactory. The direct providers use their own APIs.
 
 ## Install
 
-### Option A: Debian/Ubuntu package
+### Option A — Debian or Ubuntu package
 
 ```bash
 sudo apt install cloud-scraper
@@ -29,7 +30,7 @@ sudo apt install cloud-scraper
 
 Available from the [OpenFactory package repository](https://openfactory.tech). Installs to `/opt/openfactory/cloud-scraper/` with a desktop entry and `/usr/bin/cloud-scraper` launcher.
 
-### Option B: From source
+### Option B — From source
 
 ```bash
 git clone https://github.com/openFactory-ai/cloud-scraper.git
@@ -46,23 +47,32 @@ The setup script installs system dependencies (GTK4, libadwaita, PyGObject) and 
 cloud-scraper
 
 # If running from source
-python -m data_scraper
+venv/bin/python -m data_scraper
 ```
 
 ## Provider Setup
 
-### Google
+### Gmail via Composio
 
-OAuth credentials are bundled with the .deb package. When running from source, place your OAuth credentials at one of:
+1. Select **Connect** on the **Gmail via Composio** card. Read the disclosure and continue in your browser.
+2. Sign in to OpenFactory and approve the code shown on the card. If the browser does not open, visit [device approval](https://build.openfactory.tech/auth/device) and enter the code yourself.
+3. If prompted, authorize Gmail in the Composio browser flow. Check the connection name on the card. When you have several Gmail accounts, set your preferred default in the settings menu at [OpenFactory](https://build.openfactory.tech/) before connecting.
+4. Select a destination and choose **Start Export**. Each successful export creates a private `gmail-*.json` file with message text, dates, senders, recipients, subjects, labels and attachment names. Attachments themselves are excluded. Use the direct Google provider for individual email files.
+
+The app holds your OpenFactory session in memory. **Disconnect** clears that session locally. To revoke a linked connection, use OpenFactory settings. Protect the export folder and any ISO you create from it, since both can contain personal mail.
+
+### Google direct connection
+
+For direct Google access, place your desktop OAuth credentials at one of these paths.
 
 - `~/.config/data-scraper/google-credentials.json`
-- `./credentials/google.json`
+- `/opt/openfactory/cloud-scraper/credentials/google.json` (administrator setup)
 
 Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials) (Desktop app type).
 
 ### Microsoft
 
-An embedded Azure AD client ID is included. To use your own, create `~/.config/data-scraper/microsoft.json`:
+For direct Microsoft access, create `~/.config/data-scraper/microsoft.json` with your client ID.
 
 ```json
 {"client_id": "your-azure-app-client-id"}
@@ -78,7 +88,8 @@ Uses Apple ID + app-specific password (no OAuth). Generate an app-specific passw
 
 | Data Type | Format |
 |-----------|--------|
-| Email | `.eml` files (one per message) |
+| Gmail via Composio | A JSON array of messages |
+| Direct email | `.eml` files (one per message) |
 | Contacts | `.vcf` (vCard 3.0) |
 | Calendar | `.ics` (iCalendar) |
 | Drive / OneDrive | Original files |
@@ -87,44 +98,28 @@ Uses Apple ID + app-specific password (no OAuth). Generate an app-specific passw
 ## Requirements
 
 - Python 3.11+
-- GTK4 + libadwaita
-- PyGObject
+- GTK 4.8+ and libadwaita 1.2+
+- PyGObject and requests
 
 ### System packages
 
 **Debian/Ubuntu:**
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv python3-requests
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install gtk4-devel libadwaita-devel python3-gobject
+sudo dnf install gtk4-devel libadwaita-devel python3-gobject python3-requests
 ```
 
-## Architecture
+## Offline tests
 
-Cloud Scraper is part of the [OpenFactory](https://openfactory.tech) data sovereignty stack.
+Run the Composio integration tests without signing in or accessing a mailbox.
 
+```bash
+python3 -m unittest discover -s tests
 ```
-YOUR NETWORK              SOVEREIGNTY LAYER              CORPORATE CLOUDS
-(you own this)            (your tools)                   (they control this)
-
- Home Lab / Servers   <── OpenFactory ──────────────>   AWS (hosting/CDN)
- Personal Devices     <──   Build OS images             Google Cloud
- Managed Network      <──   Deploy to fleet             Azure
- Local Data Store     <──   Compliance engine
-                                                         Google (Gmail, Drive,
- Deployed OS Images   <── Cloud Scraper ─ ─ ─ ─ ─ ─>     Photos, Calendar)
-   Debian, Ubuntu,        Export personal data           Microsoft (Outlook,
-   Fedora, openSUSE,      OAuth2 read-only                OneDrive, Teams)
-   Elster OS              No intermediary servers        Apple (iCloud, Photos)
-                          Saves straight to disk         Other SaaS
-```
-
-**OpenFactory** builds custom Linux OS images and deploys them to your hardware. **Cloud Scraper** pulls your personal data out of corporate clouds onto that hardware. Together they form a complete sovereign computing stack — your machines, your OS, your data, no corporate dependency.
-
-![Data Sovereignty Architecture](docs/architecture.svg)
 
 ## License
 

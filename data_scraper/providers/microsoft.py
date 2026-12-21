@@ -13,11 +13,6 @@ SCOPES = ["Mail.Read", "Contacts.Read", "Calendars.Read", "Files.Read", "User.Re
 REDIRECT_PORT = 8086
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}"
 
-# Embedded Azure AD app registration — public client (no secret needed for
-# desktop/mobile apps using device code flow)
-_EMBEDDED_CLIENT_ID = ""
-
-
 class MicrosoftProvider(BaseProvider):
     name = "Microsoft"
     icon_name = "microsoft"
@@ -34,7 +29,7 @@ class MicrosoftProvider(BaseProvider):
         self._client_id = self._load_client_id()
 
     def _load_client_id(self) -> str:
-        """Load client ID — file override, or embedded default."""
+        """Read the user-supplied public client ID."""
         config_path = Path.home() / ".config" / "data-scraper" / "microsoft.json"
         if config_path.exists():
             try:
@@ -44,9 +39,9 @@ class MicrosoftProvider(BaseProvider):
                     return cid
             except Exception as e:
                 log.warning("Failed to load %s: %s", config_path, e)
-        return _EMBEDDED_CLIENT_ID
+        return ""
 
-    def authenticate(self) -> bool:
+    def authenticate(self, progress=None) -> bool:
         self.last_error = None
         try:
             import msal
@@ -81,7 +76,8 @@ class MicrosoftProvider(BaseProvider):
             log.error(self.last_error)
             return False
 
-        log.info("Microsoft auth: %s", flow["message"])
+        if progress:
+            progress(flow["message"])
         # Open browser with the verification URL
         import webbrowser
         webbrowser.open(flow["verification_uri"])

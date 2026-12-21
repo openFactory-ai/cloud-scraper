@@ -36,24 +36,29 @@ class ProgressPanel(Gtk.Box):
     def show_progress(self):
         self.set_visible(True)
         self._progress_bar.set_fraction(0)
+        self._progress_bar.set_text("0%")
         self._status_label.set_text("Starting export...")
 
-    def update(self, fraction: float, message: str):
+    def update(self, fraction: float | None, message: str):
         """Update progress from any thread — schedules on main loop."""
         GLib.idle_add(self._do_update, fraction, message)
 
-    def _do_update(self, fraction: float, message: str):
-        self._progress_bar.set_fraction(min(fraction, 1.0))
-        self._progress_bar.set_text(f"{int(fraction * 100)}%")
+    def _do_update(self, fraction: float | None, message: str):
+        if fraction is None:
+            self._progress_bar.pulse()
+            self._progress_bar.set_text("Exporting…")
+        else:
+            self._progress_bar.set_fraction(min(fraction, 1.0))
+            self._progress_bar.set_text(f"{int(fraction * 100)}%")
         self._status_label.set_text(message)
         return False
 
-    def finish(self, message: str = "Export complete"):
-        GLib.idle_add(self._do_finish, message)
+    def finish(self, message: str = "Export complete", *, failed: bool = False):
+        GLib.idle_add(self._do_finish, message, failed)
 
-    def _do_finish(self, message: str):
-        self._progress_bar.set_fraction(1.0)
-        self._progress_bar.set_text("100%")
+    def _do_finish(self, message: str, failed: bool):
+        self._progress_bar.set_fraction(0 if failed else 1)
+        self._progress_bar.set_text("Incomplete" if failed else "100%")
         self._status_label.set_text(message)
         return False
 

@@ -9,16 +9,17 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Gtk, Adw, GLib, Gio, Gdk
+from gi.repository import Gtk, Adw, GLib, Gdk
 
 from data_scraper.providers.base import BaseProvider, DataType, ExportProgress
+from data_scraper.providers.composio import ComposioError, ComposioGmailProvider
 from data_scraper.providers.google import GoogleProvider
 from data_scraper.providers.microsoft import MicrosoftProvider
 from data_scraper.providers.apple import AppleProvider
 from data_scraper.iso_builder import IsoBuilder
 from data_scraper.widgets.provider_card import ProviderCard
 from data_scraper.widgets.progress_panel import ProgressPanel
-from data_scraper.widgets.iso_dialog import IsoDialog
+from data_scraper.widgets.iso_dialog import IsoDialog, choose_path
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         # Providers
         self._providers: list[BaseProvider] = [
+            ComposioGmailProvider(),
             GoogleProvider(),
             MicrosoftProvider(),
             AppleProvider(),
@@ -78,7 +80,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
     def _load_css(self):
         css = Gtk.CssProvider()
-        css.load_from_string(_CSS)
+        css.load_from_data(_CSS.encode())
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),
             css,
@@ -90,17 +92,17 @@ class DataScraperWindow(Adw.ApplicationWindow):
         self._toast_overlay = Adw.ToastOverlay()
         self.set_content(self._toast_overlay)
 
-        toolbar_view = Adw.ToolbarView()
+        toolbar_view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._toast_overlay.set_child(toolbar_view)
 
         # Header bar with icon + title
         header = Adw.HeaderBar()
         header.set_title_widget(Gtk.Label())
-        toolbar_view.add_top_bar(header)
+        toolbar_view.append(header)
 
         # Scrollable content
         scroll = Gtk.ScrolledWindow(vexpand=True)
-        toolbar_view.set_content(scroll)
+        toolbar_view.append(scroll)
 
         content = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -145,18 +147,18 @@ class DataScraperWindow(Adw.ApplicationWindow):
         providers_label.set_margin_top(0)
         content.append(providers_label)
 
-        providers_box = Gtk.Box(
+        self._providers_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=10,
         )
-        content.append(providers_box)
+        content.append(self._providers_box)
 
         for provider in self._providers:
             card = ProviderCard(provider)
             card.connect("connect-clicked", self._on_provider_connect, provider, card)
             card.connect("disconnect-clicked", self._on_provider_disconnect, provider, card)
             self._cards.append(card)
-            providers_box.append(card)
+            self._providers_box.append(card)
 
         # -- Export destination --
         dest_label = Gtk.Label(label="DESTINATION")
@@ -216,38 +218,53 @@ class DataScraperWindow(Adw.ApplicationWindow):
         flash_box.append(flash_hint)
 
     def _on_choose_folder(self, button):
-        dialog = Gtk.FileDialog()
-        dialog.set_title("Choose Export Folder")
-        try:
-            initial = Gio.File.new_for_path(str(self._dest_dir))
-            dialog.set_initial_folder(initial)
-        except Exception:
-            pass
-        dialog.select_folder(self, None, self._on_folder_selected)
+        choose_path(self, "Choose Export Folder", Gtk.FileChooserAction.SELECT_FOLDER,
+                    self._on_folder_selected, self._dest_dir)
 
-    def _on_folder_selected(self, dialog, result):
-        try:
-            folder = dialog.select_folder_finish(result)
-            if folder:
-                self._dest_dir = Path(folder.get_path())
-                self._dest_subtitle.set_subtitle(str(self._dest_dir))
-        except Exception:
-            pass
+    def _on_folder_selected(self, path):
+        self._dest_dir = path
+        self._dest_subtitle.set_subtitle(str(path))
 
     def _on_provider_connect(self, card_widget, provider: BaseProvider, card: ProviderCard):
         """Handle provider authentication in a background thread."""
         if isinstance(provider, AppleProvider):
             self._show_apple_auth_dialog(provider, card)
             return
+        if isinstance(provider, ComposioGmailProvider):
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="Connect Gmail via Composio?",
+                body=(
+                    "Approve Cloud Scraper in your browser using your OpenFactory account. "
+                    "If you have several Gmail connections, the app uses your default. "
+                    "Check the account shown before starting the export.\n\n"
+                    "During export, Composio and OpenFactory process your message text, "
+                    "headers and attachment names. Cloud Scraper saves them locally as JSON. "
+                    "Disconnect ends this session. Manage Google access in OpenFactory settings."
+                ),
+            )
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("connect", "Continue in Browser")
+            dialog.set_response_appearance("connect", Adw.ResponseAppearance.SUGGESTED)
+            dialog.connect("response", lambda _, choice: self._authenticate(provider, card)
+                           if choice == "connect" else None)
+            dialog.present()
+            return
+        self._authenticate(provider, card)
 
-        card_widget.set_sensitive(False)
+    def _authenticate(self, provider, card):
+        card.set_sensitive(False)
+        card.set_status("Connecting…")
 
         def auth_thread():
             try:
-                success = provider.authenticate()
+                if isinstance(provider, (ComposioGmailProvider, MicrosoftProvider)):
+                    success = provider.authenticate(lambda text: GLib.idle_add(card.set_status, text))
+                else:
+                    success = provider.authenticate()
             except Exception as e:
-                log.error("Auth thread error for %s: %s", provider.name, e)
-                provider.last_error = str(e)
+                log.error("Sign-in for %s failed (%s)", provider.name, type(e).__name__)
+                provider.last_error = "Sign-in failed. Please reconnect."
                 success = False
             GLib.idle_add(self._on_auth_done, provider, card, success)
 
@@ -338,26 +355,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
     def _start_flash_save_dialog(self, builder, env, source_iso=None):
         """Show a save dialog for the output ISO, then start the build."""
-        dialog = Gtk.FileDialog()
-        dialog.set_title("Save ISO As")
-        dialog.set_initial_name("cloud-export.iso")
-
-        try:
-            downloads = Gio.File.new_for_path(str(Path.home() / "Downloads"))
-            dialog.set_initial_folder(downloads)
-        except Exception:
-            pass
-
-        def on_save_response(d, result):
-            try:
-                gfile = d.save_finish(result)
-                if gfile:
-                    output_path = Path(gfile.get_path())
-                    self._run_flash_build(builder, env, source_iso, output_path)
-            except Exception:
-                pass  # User cancelled
-
-        dialog.save(self, None, on_save_response)
+        choose_path(self, "Save ISO As", Gtk.FileChooserAction.SAVE,
+                    lambda path: self._run_flash_build(builder, env, source_iso, path))
 
     def _run_flash_build(self, builder, env, source_iso, output_path):
         """Start the ISO build in a background thread."""
@@ -427,6 +426,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
             return
 
         self._exporting = True
+        self._providers_box.set_sensitive(False)
+        self._dest_subtitle.set_sensitive(False)
         self._export_btn.set_sensitive(False)
         self._export_btn.set_label("Exporting...")
         self._flash_btn.set_sensitive(False)
@@ -437,39 +438,51 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         def progress_cb(p: ExportProgress):
             try:
-                type_progress = p.current / p.total if p.total > 0 else 0
-                overall = (completed[0] + type_progress) / total_types
+                overall = (completed[0] + p.current / p.total) / total_types if p.total > 0 else None
                 self._progress.update(overall, p.message)
             except Exception:
                 pass
 
         def export_thread():
-            all_results = {}
+            saved = 0
+            failures = []
             try:
-                self._dest_dir.mkdir(parents=True, exist_ok=True)
+                self._dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 for provider, data_types in export_plan:
                     for dt in data_types:
+                        label = f"{provider.name} ({dt.value})"
                         try:
                             results = provider.export_data([dt], self._dest_dir, progress_cb)
-                            all_results.update(results)
+                            if dt in results:
+                                saved += 1
+                            else:
+                                failures.append(label)
+                        except ComposioError as e:
+                            failures.append(f"{label} — {e}")
                         except Exception as e:
-                            log.error("Export failed for %s/%s: %s", provider.name, dt.value, e)
+                            log.error("Export failed for %s (%s)", label, type(e).__name__)
+                            failures.append(label)
                         completed[0] += 1
-            except Exception as e:
-                log.error("Export thread crashed: %s", e)
+            except OSError:
+                failures.append("Unable to open the destination folder")
             finally:
-                GLib.idle_add(self._on_export_done, all_results)
+                GLib.idle_add(self._on_export_done, saved, failures)
 
         threading.Thread(target=export_thread, daemon=True).start()
 
-    def _on_export_done(self, results: dict):
+    def _on_export_done(self, saved: int, failures: list[str]):
         self._exporting = False
+        self._providers_box.set_sensitive(True)
+        self._dest_subtitle.set_sensitive(True)
+        for card in self._cards:
+            card.refresh()
         self._export_btn.set_sensitive(True)
         self._export_btn.set_label("Start Export")
         self._flash_btn.set_sensitive(True)
-        count = len(results)
-        self._progress.finish(f"Saved {count} data type(s) to {self._dest_dir}")
-        self._toast_overlay.add_toast(
-            Adw.Toast(title=f"Export complete — {count} data types saved")
-        )
+        message = f"Saved {saved} data type(s) to {self._dest_dir}"
+        if failures:
+            message += "\nFailed to export " + ", ".join(failures)
+        self._progress.finish(message, failed=bool(failures))
+        title = "Export incomplete" if failures else f"Export complete — {saved} data types saved"
+        self._toast_overlay.add_toast(Adw.Toast(title=title))
         return False

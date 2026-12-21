@@ -1,38 +1,52 @@
 #!/bin/bash
-# Cloud Scraper — quick setup script
-set -e
+set -euo pipefail
+cd "$(dirname "$0")"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VENV_DIR="$SCRIPT_DIR/venv"
+# Share an offline payload across OBS targets. Use the distribution's Python
+# bindings and native libraries so this package works across architectures.
+if [[ ${1:-} == --package ]]; then
+    dest=${2:?missing package root}
+    [[ $dest == /* && $dest != / ]] || exit 2
+    app="$dest/opt/openfactory/cloud-scraper"
+    for dir in data_scraper data_scraper/{providers,utils,widgets}; do
+        install -Dm644 -t "$app/$dir" "$dir"/*.py
+    done
+    install -Dm755 data_scraper/iso_helper.sh "$app/data_scraper/iso_helper.sh"
+    install -Dm644 -t "$app/resources/icons" resources/icons/cloud-scraper.svg
+    install -Dm644 -t "$dest/usr/share/applications" cloud-scraper.desktop
+    install -Dm755 cloud-scraper.sh "$dest/usr/bin/cloud-scraper"
 
-echo "=== Cloud Scraper Setup ==="
+    # Only the pure-Python provider SDKs and their Python dependencies.
+    # The app and Composio also work when no SDK wheels are available.
+    shopt -s nullglob
+    for wheel in vendor/{google_*,googleapis_common_protos,httplib2,msal,oauthlib,proto_plus,pyasn1,pyasn1_modules,pyjwt,pyparsing,requests_oauthlib,rsa,uritemplate}-*-none-any.whl; do
+        python3 -m zipfile -e "$wheel" "$app/sdk"
+    done
+    # Drop unrelated Google service descriptions (over 90 MiB).
+    for doc in "$app"/sdk/googleapiclient/discovery_cache/documents/*.json; do
+        case ${doc##*/} in
+            oauth2.*|gmail.*|people.*|calendar.*|drive.*|photoslibrary.*) ;;
+            *) rm "$doc" ;;
+        esac
+    done
+    exit 0
+fi
 
-# Install system dependencies
+# From-source developer setup.
 if command -v dnf &>/dev/null; then
-    echo "Installing system packages (Fedora)..."
-    sudo dnf install -y gtk4-devel libadwaita-devel python3-gobject python3-devel
+    sudo dnf install -y gtk4 libadwaita python3-gobject python3-pip
 elif command -v apt-get &>/dev/null; then
-    echo "Installing system packages (Debian/Ubuntu)..."
     sudo apt-get update
-    sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv python3-dev
+    sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv
+elif command -v pacman &>/dev/null; then
+    sudo pacman -S --needed python python-gobject gtk4 libadwaita
+elif command -v zypper &>/dev/null; then
+    sudo zypper install python3-gobject python3-pip typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1
 else
-    echo "Unsupported package manager. Install GTK4, libadwaita, and PyGObject manually."
+    echo "Install GTK4, libadwaita and PyGObject with your distribution's package manager."
     exit 1
 fi
 
-# Create virtual environment
-if [ ! -d "$VENV_DIR" ]; then
-    echo "Creating virtual environment..."
-    python3 -m venv --system-site-packages "$VENV_DIR"
-else
-    echo "Virtual environment already exists."
-fi
-
-# Install Python dependencies
-echo "Installing Python dependencies..."
-"$VENV_DIR/bin/pip" install --upgrade pip
-"$VENV_DIR/bin/pip" install -r "$SCRIPT_DIR/requirements.txt"
-
-echo ""
-echo "=== Setup complete ==="
-echo "Run with: $VENV_DIR/bin/python -m data_scraper"
+python3 -m venv --system-site-packages venv
+venv/bin/python -m pip install -r requirements.txt
+echo "Run with: $PWD/venv/bin/python -m data_scraper"

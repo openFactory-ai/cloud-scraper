@@ -7,7 +7,7 @@ import sys
 def _setup_logging():
     """Configure logging to systemd journal (with stderr fallback)."""
     root = logging.getLogger()
-    root.setLevel(logging.DEBUG)
+    root.setLevel(logging.INFO)
 
     try:
         from systemd.journal import JournalHandler
@@ -15,7 +15,7 @@ def _setup_logging():
     except ImportError:
         handler = logging.StreamHandler(sys.stderr)
 
-    handler.setLevel(logging.DEBUG)
+    handler.setLevel(logging.INFO)
     fmt = logging.Formatter("%(name)s: %(message)s")
     handler.setFormatter(fmt)
     root.addHandler(handler)

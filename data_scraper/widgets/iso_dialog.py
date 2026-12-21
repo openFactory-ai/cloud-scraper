@@ -10,6 +10,32 @@ from pathlib import Path
 from gi.repository import Gtk, Adw, Gio
 
 
+def choose_path(parent, title, action, callback, folder=None):
+    """One native chooser for GTK 4.8 and newer, limited to local paths."""
+    dialog = Gtk.FileChooserNative.new(title, parent, action, None, None)
+    parent._file_chooser = dialog
+    folder = folder or Path.home() / "Downloads"
+    if folder.is_dir():
+        dialog.set_current_folder(Gio.File.new_for_path(str(folder)))
+    if action == Gtk.FileChooserAction.OPEN:
+        iso_filter = Gtk.FileFilter()
+        iso_filter.set_name("ISO Images")
+        iso_filter.add_pattern("*.iso")
+        iso_filter.add_mime_type("application/x-iso9660-image")
+        dialog.add_filter(iso_filter)
+    elif action == Gtk.FileChooserAction.SAVE:
+        dialog.set_current_name("cloud-export.iso")
+
+    def on_response(chooser, response):
+        parent._file_chooser = None
+        selected = chooser.get_file() if response == Gtk.ResponseType.ACCEPT else None
+        if selected and selected.get_path():
+            callback(Path(selected.get_path()))
+
+    dialog.connect("response", on_response)
+    dialog.show()
+
+
 class IsoDialog:
     """Dialog for selecting an ISO file to use as the base image.
 
@@ -113,44 +139,13 @@ class IsoDialog:
 
     def _on_browse_clicked(self, row):
         """Open a file dialog to pick an ISO."""
-        file_dialog = Gtk.FileDialog()
-        file_dialog.set_title("Select ISO Image")
+        choose_path(self._dialog, "Select ISO Image", Gtk.FileChooserAction.OPEN, self._on_file_selected)
 
-        # Filter for ISO files
-        iso_filter = Gtk.FileFilter()
-        iso_filter.set_name("ISO Images")
-        iso_filter.add_pattern("*.iso")
-        iso_filter.add_mime_type("application/x-iso9660-image")
-
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(iso_filter)
-        file_dialog.set_filters(filters)
-        file_dialog.set_default_filter(iso_filter)
-
-        # Start in Downloads
-        try:
-            downloads = Gio.File.new_for_path(
-                str(Path.home() / "Downloads")
-            )
-            file_dialog.set_initial_folder(downloads)
-        except Exception:
-            pass
-
-        file_dialog.open(self._parent, None, self._on_file_selected)
-
-    def _on_file_selected(self, dialog, result):
-        """Handle file selection result."""
-        try:
-            gfile = dialog.open_finish(result)
-            if gfile:
-                path = Path(gfile.get_path())
-                self._selected_path = path
-                self._status_label.set_text(f"Selected: {path.name}")
-                self._status_label.set_visible(True)
-                self._dialog.set_response_enabled("select", True)
-        except Exception:
-            # User cancelled the file dialog
-            pass
+    def _on_file_selected(self, path):
+        self._selected_path = path
+        self._status_label.set_text(f"Selected: {path.name}")
+        self._status_label.set_visible(True)
+        self._dialog.set_response_enabled("select", True)
 
     def _on_response(self, dialog, response):
         """Handle dialog response."""

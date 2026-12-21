@@ -24,20 +24,8 @@ SCOPES = [
 REDIRECT_PORT = 8085
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}"
 
-# Embedded OAuth client config — Desktop app type (client secret is not confidential
-# for installed/desktop apps per Google's documentation)
-_EMBEDDED_CLIENT_CONFIG = {
-    "installed": {
-        "client_id": "",
-        "client_secret": "",
-        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-        "token_uri": "https://oauth2.googleapis.com/token",
-        "redirect_uris": ["http://localhost"],
-    }
-}
-
-# Config file shipped with the deb package (not in git)
-_SHIPPED_CONFIG_PATH = Path("/opt/openfactory/cloud-scraper/credentials/google.json")
+# Optional administrator-provided desktop config. Packages contain no credentials.
+_SYSTEM_CONFIG_PATH = Path("/opt/openfactory/cloud-scraper/credentials/google.json")
 
 
 class GoogleProvider(BaseProvider):
@@ -117,12 +105,12 @@ class GoogleProvider(BaseProvider):
         return True
 
     def _get_client_config(self) -> dict | None:
-        """Load OAuth client config from shipped or user config file."""
+        """Load OAuth client config from a user or system config file."""
         config_paths = [
             # User override
             Path.home() / ".config" / "data-scraper" / "google-credentials.json",
-            # Shipped with deb package
-            _SHIPPED_CONFIG_PATH,
+            # System-wide configuration
+            _SYSTEM_CONFIG_PATH,
         ]
         for p in config_paths:
             if p.exists():
@@ -135,7 +123,7 @@ class GoogleProvider(BaseProvider):
 
         log.error(
             "No Google OAuth config found. Expected at %s",
-            _SHIPPED_CONFIG_PATH,
+            _SYSTEM_CONFIG_PATH,
         )
         return None
 
