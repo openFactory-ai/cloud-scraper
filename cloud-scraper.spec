@@ -1,5 +1,5 @@
 Name:           cloud-scraper
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Export personal cloud data to local files
 License:        AGPL-3.0-only
@@ -11,14 +11,19 @@ Requires:       python3 >= 3.11
 Requires:       python3-gobject
 Requires:       python3-requests
 Requires:       python3-cryptography
+Requires:       python3-keyring
+Requires:       usbmuxd
 %if 0%{?suse_version}
 Requires:       typelib-1_0-Gtk-4_0
 Requires:       typelib-1_0-Adw-1
+Requires:       typelib-1_0-WebKit-6_0
+Requires:       imobiledevice-tools
 %else
 Requires:       gtk4 >= 4.8
 Requires:       libadwaita >= 1.2
+Requires:       webkitgtk6.0
+Requires:       libimobiledevice-utils
 %endif
-Recommends:     python3-keyring
 Recommends:     python3-systemd
 Recommends:     squashfs-tools
 Recommends:     xorriso
@@ -26,7 +31,7 @@ Recommends:     polkit
 
 %description
 Cloud Scraper is a GTK4 application for exporting personal data from
-Google, Microsoft and Apple accounts to local files.
+Google, Microsoft and Apple accounts and from an iPhone to local files.
 
 %prep
 %autosetup
@@ -44,6 +49,11 @@ bash setup.sh --package "%{buildroot}"
 %{_bindir}/cloud-scraper
 
 %changelog
+* Thu Dec 24 2026 OpenFactory <dev@openfactory.tech> - 0.4.0-1
+- Export the iCloud photo library after signing in on Apple's own page.
+- Export iMessage and SMS from an iPhone over USB or from its backup.
+- Sign in to Microsoft in the browser instead of with a code.
+
 * Thu Dec 24 2026 OpenFactory <dev@openfactory.tech> - 0.3.0-1
 - Export iCloud Mail, Contacts and Calendar through Apple's supported services.
 - Report incomplete exports and continue them instead of starting over.

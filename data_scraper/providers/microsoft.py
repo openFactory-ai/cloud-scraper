@@ -7,7 +7,6 @@ import os
 import pathlib
 import urllib.parse
 import uuid
-import webbrowser
 
 import requests
 
@@ -153,14 +152,11 @@ class MicrosoftProvider(data_scraper.providers.base.BaseProvider):
         return True
 
     def _sign_in(self, progress) -> bool:
-        flow = self._app.initiate_device_flow(scopes=SCOPES)
-        if "user_code" not in flow:
-            log.warning("Microsoft refused the device sign-in (%s)", flow.get("error"))
-            self.last_error = "Microsoft refused this client ID. Check that it allows public client flows."
-            return False
-        progress(f"Enter code {flow['user_code']} at {flow['verification_uri']}")
-        webbrowser.open(flow["verification_uri"])
-        result = self._app.acquire_token_by_device_flow(flow)
+        progress("Approve access in your browser")
+        try:
+            result = self._app.acquire_token_interactive(SCOPES, prompt="select_account", timeout=300)
+        except RuntimeError:
+            result = {"error": "timeout"}
         if "access_token" not in result:
             log.warning("Microsoft sign-in failed (%s)", result.get("error"))
             self.last_error = "Microsoft sign-in was cancelled, refused or timed out"

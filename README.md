@@ -5,7 +5,7 @@
 <h1 align="center">Cloud Scraper</h1>
 
 <p align="center">
-  Cloud data export GUI — download your personal data from Google, Microsoft, and Apple.<br>
+  Cloud data export GUI — download your personal data from Google, Microsoft, Apple and your iPhone.<br>
   Built by <a href="https://openfactory.tech">OpenFactory</a>
 </p>
 
@@ -16,11 +16,13 @@
 - **Gmail via Composio** — use your OpenFactory account to export Gmail as JSON
 - **Google** — Gmail, Contacts, Calendar, Drive and the photos you pick
 - **Microsoft** — Outlook Mail, Contacts, Calendar, OneDrive
+- **iCloud Photos** *(beta)* — the whole photo library in original quality
 - **Apple** *(beta)* — iCloud Mail, Contacts, Calendar
+- **iPhone Messages** *(beta)* — iMessage and SMS with their attachments
 
 If an export is interrupted, export again to the same folder and it continues. Anything that could not be saved is listed in a `not-saved.txt` file next to the data, and the app says that the export is incomplete.
 
-Connect to a provider, select the data types you want and choose a local destination. For Gmail via Composio, the messages pass through Composio and OpenFactory. The direct providers use their own APIs.
+Connect to a provider, select the data types you want and choose a local destination. For Gmail via Composio, the messages pass through Composio and OpenFactory. The direct providers use their own APIs. Except for iPhone Messages, every account connects on the service's own sign-in page.
 
 ## Install
 
@@ -77,20 +79,39 @@ Google doesn't let apps read a whole photo library. The app opens Google's picke
 Microsoft requires an app registration of your own. You set it up once.
 
 1. Open [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) and create one that allows any tenant and personal Microsoft accounts.
-2. Under **Authentication**, turn on public client flows.
-3. Select **Connect** on the Microsoft card and paste the application (client) ID. No client secret is needed.
+2. Under **Authentication**, add the platform **Mobile and desktop applications** with the address `http://localhost`.
+3. Select **Connect** on the Microsoft card and paste the application (client) ID. No client secret is needed. Your browser opens for the sign-in.
 
 An administrator can provide the ID in `/opt/openfactory/cloud-scraper/credentials/microsoft.json` as `{"client_id": "…"}` instead. OneNote notebooks and shared shortcuts in OneDrive are listed in `not-saved.txt`.
 
-### Apple (beta)
+### iCloud Photos (beta)
+
+1. Select **Connect** on the iCloud Photos card. A window opens Apple's own sign-in page.
+2. Sign in and confirm the code on your Apple device. With Advanced Data Protection, also approve the web access there. The window closes when your library opens.
+
+Apple has no OAuth sign-in or public interface for photos, so the app continues your icloud.com session. It never sees your password. The session stays in your desktop keyring until you select **Disconnect**, which also ends it at Apple. The service is unofficial, so a change at Apple can stop the export until the app is updated. **iCloud Photos** and **Access iCloud Data on the Web** must be on in your iPhone's iCloud settings.
+
+The export saves originals, Live Photo videos, RAW files and edited versions in folders by year and month. Hidden photos and the shared library have their own folders. Albums, captions, Recently Deleted and older shared albums are not exported. Accounts in mainland China use a separate service and are not supported.
+
+### Apple Mail, Contacts and Calendar (beta)
 
 1. Turn on two-factor authentication for your Apple Account.
-2. Create an app-specific password at [account.apple.com](https://account.apple.com/account/manage) under **Sign-In and Security**. Your normal password doesn't work and should never be entered in another app.
-3. Select **Connect** on the Apple card. If your Apple Account email is not an iCloud address, also enter your iCloud Mail address.
+2. Select **Connect** on the Apple card. Your browser opens [account.apple.com](https://account.apple.com/account/manage). Create an app-specific password there under **Sign-In and Security**. Your normal password doesn't work and should never be entered in another app.
+3. Paste the password in the app. If your Apple Account email is not an iCloud address, also enter your iCloud Mail address.
 
-The app keeps the password in your desktop keyring. **Disconnect** deletes it there, and you can revoke it at Apple at any time.
+Apple offers other apps no OAuth sign-in for these. The app keeps the password in your desktop keyring. **Disconnect** deletes it there, and you can revoke it at Apple at any time.
 
-Apple doesn't let other apps read iCloud Drive or iCloud Photos. Request a copy of both at [privacy.apple.com](https://privacy.apple.com/).
+Apple doesn't let other apps read iCloud Drive. Request a copy at [privacy.apple.com](https://privacy.apple.com/).
+
+### iPhone Messages (beta)
+
+Messages isn't on icloud.com and its iCloud copy is end-to-end encrypted, so the app reads an iPhone backup. Nothing leaves your computer.
+
+1. Connect the iPhone with a USB cable and unlock it.
+2. Select **Connect** on the iPhone Messages card, then **Use iPhone**. Tap **Trust** on the phone. If you once set a backup password in Finder or iTunes, enter it.
+3. Select **Start Export** and enter the passcode on the phone. The app first copies the whole phone, which can take an hour and needs as much free space as the phone uses. It deletes that copy when all messages are saved.
+
+**Choose a Backup** reads an existing Finder, iTunes or `idevicebackup2` backup instead. Each conversation gets a folder with `messages.txt`, `messages.jsonl` and its attachments. `sms.db` is the original database. It can still contain messages you deleted recently. Attachments that are only in iCloud are listed in `not-saved.txt`.
 
 ## Export Formats
 
@@ -102,23 +123,27 @@ Apple doesn't let other apps read iCloud Drive or iCloud Photos. Request a copy 
 | Calendar | `.ics` (iCalendar) |
 | Drive / OneDrive | Original files |
 | Picked Google photos | Image and video files |
+| iCloud Photos | Original image and video files |
+| iPhone Messages | Text, JSON Lines, attachments and the original database |
 
 ## Requirements
 
 - Python 3.11+
 - GTK 4.8+ and libadwaita 1.2+
-- PyGObject and requests
+- PyGObject, requests and cryptography
+- WebKitGTK 6.0 for the iCloud sign-in page
+- libimobiledevice and usbmuxd for a connected iPhone
 
 ### System packages
 
 **Debian/Ubuntu:**
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv python3-requests
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0 libimobiledevice-utils usbmuxd python3-venv python3-requests python3-cryptography
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install gtk4-devel libadwaita-devel python3-gobject python3-requests
+sudo dnf install gtk4 libadwaita webkitgtk6.0 libimobiledevice-utils usbmuxd python3-gobject python3-requests python3-cryptography
 ```
 
 ## Offline tests

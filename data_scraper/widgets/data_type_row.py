@@ -17,12 +17,14 @@ DATA_TYPE_LABELS = {
     DataType.CALENDAR: "Calendar",
     DataType.DRIVE: "Drive",
     DataType.PHOTOS: "Photos",
+    DataType.MESSAGES: "iMessage and SMS",
 }
 
 # Per-provider label overrides
 PROVIDER_LABELS = {
     "Microsoft": {DataType.DRIVE: "OneDrive"},
     "Google": {DataType.PHOTOS: "Photos you pick"},
+    "iCloud Photos": {DataType.PHOTOS: "Photo library"},
     "Apple": {DataType.EMAIL: "iCloud Mail"},
 }
 

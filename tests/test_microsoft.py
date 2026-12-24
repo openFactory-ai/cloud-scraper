@@ -29,24 +29,21 @@ class MicrosoftTest(tests.fakes.OfflineTest):
         self.app = self.enterContext(unittest.mock.patch("msal.PublicClientApplication")).return_value
         self.app.client_id = CLIENT_ID
         self.app.get_accounts.return_value = []
-        self.app.initiate_device_flow.return_value = {
-            "user_code": "CODE", "verification_uri": "https://microsoft.com/devicelogin"}
-        self.app.acquire_token_by_device_flow.return_value = {"access_token": "fixture"}
         self.routes["GET", ME] = {"userPrincipalName": "me@example.invalid"}
         self.provider = microsoft.MicrosoftProvider()
 
     def login(self):
         self.provider.save_client(f" {CLIENT_ID} ")
 
-        def signed_in(flow):
+        def signed_in(scopes, **options):
             self.app.get_accounts.return_value = [{}]
             self.app.acquire_token_silent.return_value = {"access_token": "fixture"}
             return {"access_token": "fixture"}
 
-        self.app.acquire_token_by_device_flow.side_effect = signed_in
+        self.app.acquire_token_interactive.side_effect = signed_in
         shown = []
         self.assertTrue(self.provider.authenticate(shown.append), self.provider.last_error)
-        self.assertIn("CODE", shown[0])
+        self.assertIn("browser", shown[0])
 
     def export(self, kind):
         return self.provider.export_data([kind], self.folder)[kind]
@@ -62,6 +59,13 @@ class MicrosoftTest(tests.fakes.OfflineTest):
         self.routes["GET", f"{ME}/messages"] = {"value": []}
         self.export(DataType.EMAIL)
         self.assertEqual(self.sent[-1].headers["Authorization"], "Bearer renewed")
+
+    def test_unfinished_browser_sign_in_is_reported(self):
+        self.provider.save_client(CLIENT_ID)
+        for outcome in (microsoft.msal.BrowserInteractionTimeoutError("late"), [{"error": "access_denied"}]):
+            self.app.acquire_token_interactive.side_effect = outcome
+            self.assertFalse(self.provider.authenticate())
+            self.assertIn("cancelled", self.provider.last_error)
 
     def test_expired_sign_in_never_looks_complete(self):
         self.login()

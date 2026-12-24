@@ -2,6 +2,7 @@
 
 Uses the services Apple opens to other apps through app-specific passwords:
 IMAP, CardDAV and CalDAV. Apple offers no such access to iCloud Drive or Photos.
+The photo library has its own provider, which continues an icloud.com session.
 """
 
 import base64

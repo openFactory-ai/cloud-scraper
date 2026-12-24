@@ -1,13 +1,13 @@
 pkgname=cloud-scraper
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Export personal cloud data to local files"
 arch=('any')
 url='https://github.com/openFactory-ai/cloud-scraper'
 license=('AGPL-3.0-only')
-depends=('python>=3.11' 'python-gobject' 'gtk4' 'libadwaita' 'python-requests' 'python-cryptography')
-optdepends=('python-keyring: save login tokens in the desktop keyring'
-            'polkit: request permission to create ISO images'
+depends=('python>=3.11' 'python-gobject' 'gtk4' 'libadwaita' 'webkitgtk-6.0' 'libimobiledevice' 'usbmuxd'
+         'python-requests' 'python-cryptography' 'python-keyring')
+optdepends=('polkit: request permission to create ISO images'
             'squashfs-tools: package exports in ISO images'
             'libisoburn: rebuild ISO images with xorriso')
 source=('@OPENFACTORY_SOURCE_ARCHIVE@')

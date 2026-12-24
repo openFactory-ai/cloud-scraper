@@ -22,8 +22,13 @@ from data_scraper.iso_builder import IsoBuilder
 from data_scraper.widgets.provider_card import ProviderCard
 from data_scraper.widgets.progress_panel import ProgressPanel
 from data_scraper.widgets.iso_dialog import IsoDialog, choose_path
+import data_scraper.providers.icloud_photos
+import data_scraper.providers.iphone
+import data_scraper.widgets.apple_sign_in
 
 log = logging.getLogger(__name__)
+
+_APPLE_ACCOUNT = "https://account.apple.com/account/manage"
 
 _CSS = """
 .cloud-scraper-window {
@@ -73,7 +78,9 @@ class DataScraperWindow(Adw.ApplicationWindow):
             ComposioGmailProvider(),
             GoogleProvider(),
             MicrosoftProvider(),
+            data_scraper.providers.icloud_photos.ICloudPhotosProvider(),
             AppleProvider(),
+            data_scraper.providers.iphone.IPhoneProvider(),
         ]
         self._cards: list[ProviderCard] = []
 
@@ -210,7 +217,6 @@ class DataScraperWindow(Adw.ApplicationWindow):
         self._flash_btn = Gtk.Button(label="Flash to ISO")
         self._flash_btn.add_css_class("pill")
         self._flash_btn.add_css_class("flash-btn")
-        self._flash_btn.set_icon_name("media-optical-symbolic")
         self._flash_btn.connect("clicked", self._on_flash_to_iso)
         flash_box.append(self._flash_btn)
 
@@ -234,6 +240,15 @@ class DataScraperWindow(Adw.ApplicationWindow):
                 self._authenticate(provider, card)
             else:
                 self._show_apple_auth_dialog(provider, card)
+            return
+        if isinstance(provider, data_scraper.providers.icloud_photos.ICloudPhotosProvider):
+            if provider.has_saved_sign_in:
+                self._authenticate(provider, card, lambda: self._show_icloud_page(provider, card))
+            else:
+                self._show_icloud_page(provider, card)
+            return
+        if isinstance(provider, data_scraper.providers.iphone.IPhoneProvider):
+            self._show_iphone_dialog(provider, card)
             return
         if isinstance(provider, ComposioGmailProvider):
             dialog = Adw.MessageDialog(
@@ -277,7 +292,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
             steps = (
                 "Microsoft asks for your own free app registration. You need to do this once.\n\n"
                 "1. Open App registrations and create one that allows any tenant and personal accounts.\n"
-                "2. Under Authentication, turn on public client flows.\n"
+                "2. Under Authentication, add the platform Mobile and desktop applications with the "
+                "address http://localhost.\n"
                 "3. Paste the application (client) ID here. No client secret is needed."
             )
             address = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
@@ -315,7 +331,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
         dialog.connect("response", on_response)
         dialog.present()
 
-    def _authenticate(self, provider, card):
+    def _authenticate(self, provider, card, otherwise=None):
+        """Sign in on a background thread. `otherwise` runs instead of reporting a failure."""
         card.set_sensitive(False)
         card.set_status("Connecting…")
 
@@ -326,9 +343,54 @@ class DataScraperWindow(Adw.ApplicationWindow):
                 log.error("Sign-in for %s failed (%s)", provider.name, type(e).__name__)
                 provider.last_error = "Sign-in failed. Please reconnect."
                 success = False
-            GLib.idle_add(self._on_auth_done, provider, card, success)
+            GLib.idle_add(self._on_auth_done if success or not otherwise else lambda *_: otherwise(),
+                          provider, card, success)
 
         threading.Thread(target=auth_thread, daemon=True).start()
+
+    def _show_icloud_page(self, provider, card):
+        """Open Apple's sign-in page in a window of the app."""
+        if data_scraper.widgets.apple_sign_in.WebKit is None:
+            provider.last_error = "WebKitGTK 6.0 is missing. Install it to open Apple's sign-in page"
+            self._on_auth_done(provider, card, False)
+            return
+        card.set_sensitive(False)
+        card.set_status("Sign in on Apple's page")
+        data_scraper.widgets.apple_sign_in.AppleSignInWindow(
+            self, provider, lambda success: self._on_auth_done(provider, card, success)).present()
+
+    def _show_iphone_dialog(self, provider, card):
+        """Ask whether to back up the connected iPhone or to read an existing backup."""
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading="Connect iPhone Messages",
+            body=(
+                "Messages isn't on icloud.com, so Cloud Scraper reads iMessage and SMS from a backup of "
+                "your iPhone. Everything stays on this computer.\n\n"
+                "Connect the iPhone with a USB cable and unlock it. The export first copies the whole phone, "
+                "which can take an hour and needs as much free space as the phone uses. That copy is deleted "
+                "when your messages are saved."
+            ),
+        )
+        password = Gtk.PasswordEntry(placeholder_text="Backup password, if you set one", show_peek_icon=True)
+        dialog.set_extra_child(password)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("folder", "Choose a Backup")
+        dialog.add_response("phone", "Use iPhone")
+        dialog.set_response_appearance("phone", Adw.ResponseAppearance.SUGGESTED)
+
+        def connect(folder=None):
+            provider.choose(folder, password.get_text())
+            self._authenticate(provider, card)
+
+        def on_response(_, choice):
+            if choice == "phone":
+                connect()
+            elif choice == "folder":
+                choose_path(self, "Choose the iPhone Backup Folder", Gtk.FileChooserAction.SELECT_FOLDER, connect)
+
+        dialog.connect("response", on_response)
+        dialog.present()
 
     def _show_apple_auth_dialog(self, provider: AppleProvider, card: ProviderCard):
         """Show a dialog to collect Apple ID credentials."""
@@ -336,12 +398,11 @@ class DataScraperWindow(Adw.ApplicationWindow):
             transient_for=self,
             heading="Connect iCloud",
             body=(
-                "Enter your Apple Account email and an app-specific password. Your normal password "
-                "won't work.\n\n"
-                "Create one at account.apple.com under Sign-In and Security, App-Specific Passwords. "
-                "It is kept in your desktop keyring, and you can revoke it there at any time.\n\n"
-                "Apple doesn't let other apps read iCloud Drive or iCloud Photos. Request a copy of those "
-                "at privacy.apple.com."
+                "Your browser opens Apple's account page. Sign in there and create a password under "
+                "Sign-In and Security, App-Specific Passwords. Then paste it here.\n\n"
+                "Apple has no other sign-in for iCloud Mail, Contacts and Calendar. Your normal password "
+                "won't work here. The app-specific password is kept in your desktop keyring, and you can "
+                "revoke it at Apple at any time."
             ),
         )
 
@@ -358,8 +419,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
         mail_entry = Gtk.Entry(placeholder_text="iCloud Mail address, if different")
         box.append(mail_entry)
 
-        site = Gtk.Button(label="Open account.apple.com")
-        site.connect("clicked", lambda _: webbrowser.open("https://account.apple.com/account/manage"))
+        site = Gtk.Button(label="Open Apple's Page Again")
+        site.connect("clicked", lambda _: webbrowser.open(_APPLE_ACCOUNT))
         box.append(site)
 
         dialog.set_extra_child(box)
@@ -383,6 +444,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         dialog.connect("response", on_response)
         dialog.present()
+        webbrowser.open(_APPLE_ACCOUNT)
 
     def _on_auth_done(self, provider: BaseProvider, card: ProviderCard, success: bool):
         card.refresh()

@@ -27,14 +27,14 @@ fi
 
 # From-source developer setup.
 if command -v dnf &>/dev/null; then
-    sudo dnf install -y gtk4 libadwaita python3-gobject python3-pip
+    sudo dnf install -y gtk4 libadwaita webkitgtk6.0 libimobiledevice-utils usbmuxd python3-gobject python3-cryptography python3-pip
 elif command -v apt-get &>/dev/null; then
     sudo apt-get update
-    sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv
+    sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0 libimobiledevice-utils usbmuxd python3-cryptography python3-venv
 elif command -v pacman &>/dev/null; then
-    sudo pacman -S --needed python python-gobject gtk4 libadwaita
+    sudo pacman -S --needed python python-gobject python-cryptography gtk4 libadwaita webkitgtk-6.0 libimobiledevice usbmuxd
 elif command -v zypper &>/dev/null; then
-    sudo zypper install python3-gobject python3-pip typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1
+    sudo zypper install python3-gobject python3-cryptography python3-pip typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 imobiledevice-tools usbmuxd
 else
     echo "Install GTK4, libadwaita and PyGObject with your distribution's package manager."
     exit 1

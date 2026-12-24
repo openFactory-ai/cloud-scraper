@@ -9,8 +9,8 @@ Homepage: https://github.com/openFactory-ai/cloud-scraper
 
 Package: cloud-scraper
 Architecture: all
-Depends: ${misc:Depends}, python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0 (>= 4.8), gir1.2-adw-1 (>= 1.2), python3-requests, python3-cryptography
-Recommends: python3-keyring, python3-systemd, squashfs-tools, xorriso, pkexec
+Depends: ${misc:Depends}, python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0 (>= 4.8), gir1.2-adw-1 (>= 1.2), gir1.2-webkit-6.0, python3-requests, python3-cryptography, python3-keyring, libimobiledevice-utils, usbmuxd, squashfs-tools, xorriso, pkexec
+Recommends: python3-systemd
 Description: Export personal cloud data to local files
  Cloud Scraper is a GTK4 application for exporting personal data from
- Google, Microsoft and Apple accounts to local files.
+ Google, Microsoft and Apple accounts and from an iPhone to local files.

@@ -13,6 +13,7 @@ class DataType(enum.Enum):
     CALENDAR = "calendar"
     DRIVE = "drive"
     PHOTOS = "photos"
+    MESSAGES = "messages"
 
 
 @dataclasses.dataclass

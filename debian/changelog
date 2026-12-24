@@ -1,3 +1,13 @@
+cloud-scraper (0.4.0) stable; urgency=medium
+
+  * Export the iCloud photo library after signing in on Apple's own page.
+  * Export iMessage and SMS from an iPhone over USB or from its backup.
+  * Sign in to Microsoft in the browser instead of with a code.
+  * Open Apple's account page when connecting iCloud Mail, Contacts and Calendar.
+  * Install the keyring and ISO tools with the package.
+
+ -- OpenFactory <dev@openfactory.tech>  Thu, 24 Dec 2026 19:10:55 +0000
+
 cloud-scraper (0.3.0) stable; urgency=medium
 
   * Export iCloud Mail, Contacts and Calendar through Apple's supported services.
