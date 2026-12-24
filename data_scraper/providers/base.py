@@ -1,13 +1,13 @@
 """Abstract provider interface for cloud data export."""
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from enum import Enum
-from pathlib import Path
-from typing import Callable
+import abc
+import dataclasses
+import enum
+import pathlib
+import typing
 
 
-class DataType(Enum):
+class DataType(enum.Enum):
     EMAIL = "email"
     CONTACTS = "contacts"
     CALENDAR = "calendar"
@@ -15,7 +15,7 @@ class DataType(Enum):
     PHOTOS = "photos"
 
 
-@dataclass
+@dataclasses.dataclass
 class ExportProgress:
     """Progress update from an export operation."""
     data_type: DataType
@@ -24,10 +24,14 @@ class ExportProgress:
     message: str
 
 
-ProgressCallback = Callable[[ExportProgress], None]
+ProgressCallback = typing.Callable[[ExportProgress], None]
 
 
-class BaseProvider(ABC):
+class ExportError(Exception):
+    """An incomplete or failed export. The message is safe to display."""
+
+
+class BaseProvider(abc.ABC):
     """Abstract base class for cloud data providers."""
 
     name: str = ""
@@ -39,32 +43,50 @@ class BaseProvider(ABC):
         self._authenticated = False
         self._user_email: str | None = None
         self.last_error: str | None = None
+        # Remarks about the last export that are not failures.
+        self.notes: list[str] = []
 
     @property
     def is_authenticated(self) -> bool:
         return self._authenticated
 
     @property
+    def needs_setup(self) -> bool:
+        """Whether sign-in needs a one-time setup first."""
+        return False
+
+    @property
     def user_email(self) -> str | None:
         return self._user_email
 
-    @abstractmethod
-    def authenticate(self) -> bool:
-        """Run the OAuth/auth flow. Returns True on success."""
+    @abc.abstractmethod
+    def authenticate(self, progress: typing.Callable[[str], None] = lambda message: None) -> bool:
+        """Run the sign-in flow. Returns True on success."""
         ...
 
-    @abstractmethod
+    def _exporters(self) -> dict[DataType, typing.Callable]:
+        """Map each data type to a function(dest_dir, progress_cb) -> path."""
+        return {}
+
     def export_data(
         self,
         data_types: list[DataType],
-        dest_dir: Path,
+        dest_dir: pathlib.Path,
         progress_cb: ProgressCallback | None = None,
-    ) -> dict[DataType, Path]:
-        """Export selected data types to dest_dir.
+    ) -> dict[DataType, pathlib.Path]:
+        """Export the selected data types to dest_dir.
 
-        Returns a mapping of data type to the output path.
+        Returns the output path per data type. Raises ExportError when anything
+        is missing, so that an incomplete export never looks complete.
         """
-        ...
+        if not self._authenticated:
+            raise ExportError(f"Connect your {self.name} account first.")
+        self.notes = []
+        exporters = self._exporters()
+        return {
+            data_type: exporters[data_type](dest_dir, progress_cb or (lambda update: None))
+            for data_type in data_types if data_type in exporters
+        }
 
     def disconnect(self) -> None:
         """Clear stored credentials."""

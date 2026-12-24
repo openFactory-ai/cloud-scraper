@@ -4,7 +4,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import requests
 
 from data_scraper.providers.base import DataType
 from data_scraper.providers.composio import ComposioError, ComposioGmailProvider
@@ -58,7 +60,6 @@ class ComposioTest(unittest.TestCase):
 
     def test_new_connection_via_browser_and_polling(self):
         def response(status, body):
-            from unittest.mock import Mock
             obj = Mock(status_code=status)
             obj.json.return_value = body
             return obj
@@ -100,3 +101,39 @@ class ComposioTest(unittest.TestCase):
                     self.provider.export_data([DataType.EMAIL], self.folder)
                 self.assertNotIn("sensitive details", str(caught.exception))
                 self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_brief_failures_are_retried_and_longer_ones_continue_later(self):
+        self.login()
+        ok = self.api.return_value
+        down = Mock(status_code=503, headers={"Retry-After": "9"})
+        second = {"messageId": "2"}
+        ok.json.side_effect = [
+            {"messages": [MESSAGE], "next_page_token": "p2"}, {"messages": [second], "next_page_token": "p3"},
+        ]
+        self.sleep.reset_mock()
+        self.api.side_effect = [ok, down, requests.ConnectionError(), ok] + [down] * 6
+        with self.assertRaisesRegex(ComposioError, "2 messages are kept"):
+            self.provider.export_data([DataType.EMAIL], self.folder)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list][:2], [9, 4])
+        self.assertTrue(all(path.name.startswith(".gmail-") for path in self.folder.iterdir()))
+        self.assertTrue(all(path.stat().st_mode & 0o077 == 0 for path in self.folder.iterdir()))
+
+        self.api.side_effect = None
+        ok.json.side_effect = [{"messages": [{"messageId": "3"}], "next_page_token": None}]
+        result = self.provider.export_data([DataType.EMAIL], self.folder)[DataType.EMAIL]
+        self.assertEqual(self.api.call_args.kwargs["json"]["page_token"], "p3")
+        self.assertEqual(json.loads(result.read_text()), [MESSAGE, second, {"messageId": "3"}])
+        self.assertEqual(list(self.folder.iterdir()), [result])
+
+    def test_a_dropped_position_starts_again(self):
+        self.login()
+        ok = self.api.return_value
+        ok.json.side_effect = [{"messages": [MESSAGE], "next_page_token": "p2"}]
+        down = Mock(status_code=502, headers={})
+        self.api.side_effect = [ok] + [down] * 6
+        with self.assertRaises(ComposioError):
+            self.provider.export_data([DataType.EMAIL], self.folder)
+        ok.json.side_effect = [{"messages": [{"messageId": "new"}], "next_page_token": None}]
+        self.api.side_effect = [down] * 6 + [ok]
+        result = self.provider.export_data([DataType.EMAIL], self.folder)[DataType.EMAIL]
+        self.assertEqual(json.loads(result.read_text()), [{"messageId": "new"}])

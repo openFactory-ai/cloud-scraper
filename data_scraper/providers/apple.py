@@ -1,370 +1,319 @@
-"""Apple data export provider — Contacts, Calendar, iCloud Drive, Photos.
+"""Apple data export provider: iCloud Mail, Contacts and Calendar.
 
-This provider uses undocumented iCloud APIs and is marked as experimental.
-Requires an app-specific password generated at appleid.apple.com.
+Uses the services Apple opens to other apps through app-specific passwords:
+IMAP, CardDAV and CalDAV. Apple offers no such access to iCloud Drive or Photos.
 """
 
-import json
+import base64
+import email
+import email.policy
+import imaplib
 import logging
-from pathlib import Path
+import re
+import ssl
+import time
+import urllib.parse
+import xml.etree.ElementTree
 
 import requests
 
-from data_scraper.providers.base import BaseProvider, DataType, ExportProgress, ProgressCallback
-from data_scraper.utils.storage import store_token, load_token, delete_token
+import data_scraper.providers.base
+import data_scraper.utils.files
+import data_scraper.utils.formats
+import data_scraper.utils.http
+import data_scraper.utils.storage
 
 log = logging.getLogger(__name__)
 
-ICLOUD_AUTH_URL = "https://idmsa.apple.com/appleauth/auth/signin"
-ICLOUD_SETUP_URL = "https://setup.icloud.com/setup/ws/1"
-CARDDAV_URL = "https://contacts.icloud.com"
-CALDAV_URL = "https://caldav.icloud.com"
+DataType = data_scraper.providers.base.DataType
+ExportError = data_scraper.providers.base.ExportError
+ExportProgress = data_scraper.providers.base.ExportProgress
+
+CARDDAV_URL = "https://contacts.icloud.com/"
+CALDAV_URL = "https://caldav.icloud.com/"
+IMAP_HOST = "imap.mail.me.com"
+MAIL_DOMAINS = ("icloud.com", "me.com", "mac.com")
+_BATCH = 50
+_ATTEMPTS = 4
+_NS = {"d": "DAV:", "card": "urn:ietf:params:xml:ns:carddav", "cal": "urn:ietf:params:xml:ns:caldav"}
+_XMLNS = 'xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cal="urn:ietf:params:xml:ns:caldav"'
+_REFUSED = "Apple refused the sign-in. Use an app-specific password, not your Apple Account password."
 
 
-class AppleProvider(BaseProvider):
+def _trusted(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    return parts.scheme == "https" and (host == "icloud.com" or host.endswith(".icloud.com"))
+
+
+def decode_mailbox(name: str) -> str:
+    """Decode the modified UTF-7 that IMAP uses for folder names."""
+    def decode(match):
+        if not match[1]:
+            return "&"
+        encoded = match[1].replace(",", "/")
+        return base64.b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-16-be", "replace")
+    return re.sub(r"&([^-]*)-", decode, name)
+
+
+class AppleProvider(data_scraper.providers.base.BaseProvider):
     name = "Apple"
     icon_name = "apple"
     experimental = True
-    supported_data_types = [
-        DataType.CONTACTS,
-        DataType.CALENDAR,
-        DataType.DRIVE,
-        DataType.PHOTOS,
-    ]
+    supported_data_types = [DataType.EMAIL, DataType.CONTACTS, DataType.CALENDAR]
 
     def __init__(self):
         super().__init__()
         self._session = requests.Session()
         self._apple_id: str | None = None
         self._password: str | None = None
-        self._dsid: str | None = None
-        self._webservices: dict = {}
+        self._mail_address: str | None = None
 
-    def authenticate(self) -> bool:
-        """Authenticate with Apple ID + app-specific password.
+    @property
+    def has_saved_sign_in(self) -> bool:
+        return bool((data_scraper.utils.storage.load_token("apple") or {}).get("password"))
 
-        Since Apple doesn't provide OAuth, this requires the user to generate
-        an app-specific password at https://appleid.apple.com/account/manage
-        """
-        self.last_error = None
-        # Try stored credentials
-        token_data = load_token("apple")
-        if token_data:
-            self._apple_id = token_data.get("apple_id")
-            self._password = token_data.get("password")
-            if self._apple_id and self._password:
-                if self._icloud_login():
-                    self._authenticated = True
-                    self._user_email = self._apple_id
-                    return True
-                self.last_error = "iCloud login failed — check your app-specific password"
-
-        # Need credentials from UI — they'll be set via set_credentials()
-        if not self.last_error:
-            self.last_error = "Enter your Apple ID and app-specific password"
-        log.info("Apple auth: %s", self.last_error)
+    def authenticate(self, progress=lambda message: None) -> bool:
+        """Sign in again with the app-specific password from the desktop keyring."""
+        saved = data_scraper.utils.storage.load_token("apple") or {}
+        if saved.get("apple_id") and saved.get("password"):
+            return self.set_credentials(saved["apple_id"], saved["password"], saved.get("mail_address"))
+        self.last_error = "Enter your Apple Account email and an app-specific password"
         return False
 
-    def set_credentials(self, apple_id: str, password: str) -> bool:
-        """Set Apple ID credentials and attempt login."""
+    def set_credentials(self, apple_id: str, password: str, mail_address: str | None = None) -> bool:
+        """Check the app-specific password against iCloud and remember it."""
         self.last_error = None
-        self._apple_id = apple_id
-        self._password = password
-
-        if self._icloud_login():
-            store_token("apple", {"apple_id": apple_id, "password": password})
-            self._authenticated = True
-            self._user_email = apple_id
-            return True
-        if not self.last_error:
-            self.last_error = "iCloud login failed"
-        return False
-
-    def _icloud_login(self) -> bool:
-        """Authenticate with iCloud web services."""
+        self._apple_id, self._password, self._mail_address = apple_id, password, mail_address or None
+        self._session.auth = (apple_id, password)
         try:
-            headers = {
-                "Origin": "https://www.icloud.com",
-                "Referer": "https://www.icloud.com/",
-                "Content-Type": "application/json",
-            }
-            data = {
-                "apple_id": self._apple_id,
-                "password": self._password,
-                "extended_login": True,
-            }
-            r = self._session.post(
-                ICLOUD_AUTH_URL,
-                json=data,
-                headers=headers,
-                timeout=30,
-            )
-            if r.status_code not in (200, 409):
-                self.last_error = f"iCloud auth failed (HTTP {r.status_code})"
-                log.error(self.last_error)
-                return False
+            self._principal(CALDAV_URL)
+        except ExportError as exc:
+            self.last_error = str(exc)
+            if self.last_error == _REFUSED:
+                data_scraper.utils.storage.delete_token("apple")
+            self._forget()
+            return False
+        data_scraper.utils.storage.store_token("apple", {
+            "apple_id": apple_id, "password": password, "mail_address": self._mail_address,
+        })
+        self._authenticated = True
+        self._user_email = apple_id
+        return True
 
-            # Get webservice URLs
-            r2 = self._session.get(
-                f"{ICLOUD_SETUP_URL}/validate",
-                headers=headers,
-                timeout=30,
-            )
-            if r2.status_code == 200:
-                data = r2.json()
-                self._dsid = data.get("dsInfo", {}).get("dsid")
-                self._webservices = data.get("webservices", {})
-                return True
-
-        except Exception as e:
-            self.last_error = f"iCloud login failed: {e}"
-            log.error(self.last_error)
-        return False
-
-    def export_data(
-        self,
-        data_types: list[DataType],
-        dest_dir: Path,
-        progress_cb: ProgressCallback | None = None,
-    ) -> dict[DataType, Path]:
-        results = {}
-        exporters = {
+    def _exporters(self):
+        return {
+            DataType.EMAIL: self._export_email,
             DataType.CONTACTS: self._export_contacts,
             DataType.CALENDAR: self._export_calendar,
-            DataType.DRIVE: self._export_drive,
-            DataType.PHOTOS: self._export_photos,
         }
-        for dt in data_types:
-            if dt in exporters:
-                try:
-                    path = exporters[dt](dest_dir, progress_cb)
-                    if path:
-                        results[dt] = path
-                except Exception as e:
-                    log.error("Failed to export %s: %s", dt.value, e)
-                    if progress_cb:
-                        progress_cb(ExportProgress(dt, 0, 0, f"Error: {e}"))
-        return results
 
-    def _export_contacts(self, dest_dir: Path, progress_cb: ProgressCallback | None) -> Path:
-        """Export contacts via CardDAV."""
-        out_dir = dest_dir / "apple" / "contacts"
-        out_dir.mkdir(parents=True, exist_ok=True)
+    # -- Contacts and calendars --
 
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.CONTACTS, 0, 1, "Fetching contacts via CardDAV..."))
-
-        try:
-            # PROPFIND to discover address books
-            headers = {"Depth": "1", "Content-Type": "application/xml"}
-            body = """<?xml version="1.0" encoding="UTF-8"?>
-<A:propfind xmlns:A="DAV:">
-  <A:prop>
-    <A:resourcetype/>
-    <A:displayname/>
-  </A:prop>
-</A:propfind>"""
-
-            r = self._session.request(
-                "PROPFIND",
-                f"{CARDDAV_URL}/{self._dsid}/carddavhome/card/",
-                headers=headers,
-                data=body,
-                auth=(self._apple_id, self._password),
-                timeout=30,
-            )
-
-            if r.status_code in (207, 200):
-                # REPORT to get all vCards
-                report_body = """<?xml version="1.0" encoding="UTF-8"?>
-<C:addressbook-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
-  <D:prop>
-    <D:getetag/>
-    <C:address-data/>
-  </D:prop>
-</C:addressbook-query>"""
-
-                r2 = self._session.request(
-                    "REPORT",
-                    f"{CARDDAV_URL}/{self._dsid}/carddavhome/card/",
-                    headers={"Depth": "1", "Content-Type": "application/xml"},
-                    data=report_body,
-                    auth=(self._apple_id, self._password),
-                    timeout=60,
+    def _send(self, method: str, url: str, body: str, depth: str):
+        for attempt in range(_ATTEMPTS):
+            reply = None
+            try:
+                reply = self._session.request(
+                    method, url, data=f'<?xml version="1.0" encoding="UTF-8"?>{body}'.encode(),
+                    headers={"Depth": depth, "Content-Type": "application/xml; charset=utf-8"},
+                    timeout=(10, 60), allow_redirects=False,
                 )
+                if reply.status_code not in data_scraper.utils.http.RETRY_STATUS:
+                    break
+            except requests.RequestException:
+                pass
+            if attempt < _ATTEMPTS - 1:
+                time.sleep(data_scraper.utils.http.retry_delay(attempt, reply))
+        if reply is None:
+            raise ExportError("Could not reach iCloud. Check your connection and retry.")
+        return reply
 
-                if r2.status_code in (207, 200):
-                    (out_dir / "contacts.vcf").write_text(r2.text)
-
-        except Exception as e:
-            log.error("CardDAV export failed: %s", e)
-
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.CONTACTS, 1, 1, "Contacts exported"))
-        return out_dir
-
-    def _export_calendar(self, dest_dir: Path, progress_cb: ProgressCallback | None) -> Path:
-        """Export calendars via CalDAV."""
-        out_dir = dest_dir / "apple" / "calendar"
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.CALENDAR, 0, 1, "Fetching calendars via CalDAV..."))
-
+    def _dav(self, method: str, url: str, body: str, depth: str = "0"):
+        """Send a DAV request. The password only ever goes to iCloud hosts."""
+        for _ in range(6):
+            if not _trusted(url):
+                raise ExportError("Apple redirected to an unexpected address.")
+            reply = self._send(method, url, body, depth)
+            if reply.status_code not in (301, 302, 307, 308):
+                break
+            url = urllib.parse.urljoin(url, reply.headers.get("Location", ""))
+        if reply.status_code in (401, 403):
+            raise ExportError(_REFUSED)
+        if reply.status_code != 207:
+            raise ExportError(f"iCloud returned HTTP {reply.status_code}. Please retry.")
         try:
-            headers = {"Depth": "1", "Content-Type": "application/xml"}
-            body = """<?xml version="1.0" encoding="UTF-8"?>
-<A:propfind xmlns:A="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
-  <A:prop>
-    <A:resourcetype/>
-    <A:displayname/>
-    <C:calendar-data/>
-  </A:prop>
-</A:propfind>"""
+            return url, xml.etree.ElementTree.fromstring(reply.content)
+        except xml.etree.ElementTree.ParseError:
+            raise ExportError("iCloud sent an unreadable answer. Please retry.") from None
 
-            r = self._session.request(
-                "PROPFIND",
-                f"{CALDAV_URL}/{self._dsid}/calendars/",
-                headers=headers,
-                data=body,
-                auth=(self._apple_id, self._password),
-                timeout=30,
+    def _href(self, url: str, prop: str) -> str:
+        url, tree = self._dav("PROPFIND", url, f"<d:propfind {_XMLNS}><d:prop><{prop}/></d:prop></d:propfind>")
+        href = tree.findtext(f".//{prop}/d:href", None, _NS)
+        if not href:
+            raise ExportError("iCloud did not say where this data is stored. Please retry.")
+        return urllib.parse.urljoin(url, href.strip())
+
+    def _principal(self, server: str) -> str:
+        return self._href(server, "d:current-user-principal")
+
+    def _collections(self, home: str, kind: str) -> list[tuple[str, str]]:
+        """List (url, name) of the address books or calendars in a home folder."""
+        url, tree = self._dav(
+            "PROPFIND", home,
+            f"<d:propfind {_XMLNS}><d:prop><d:resourcetype/><d:displayname/></d:prop></d:propfind>", "1",
+        )
+        return [
+            (urllib.parse.urljoin(url, entry.findtext("d:href", "", _NS).strip()),
+             entry.findtext(".//d:displayname", "", _NS) or "")
+            for entry in tree.findall("d:response", _NS)
+            if entry.find(f".//d:resourcetype/{kind}", _NS) is not None
+        ]
+
+    def _documents(self, collection: str, multiget: str, data: str, report, on_progress) -> list[str]:
+        """Read every item of a collection in batches."""
+        url, tree = self._dav(
+            "PROPFIND", collection,
+            f"<d:propfind {_XMLNS}><d:prop><d:getetag/><d:resourcetype/></d:prop></d:propfind>", "1",
+        )
+        hrefs = [
+            entry.findtext("d:href", "", _NS).strip() for entry in tree.findall("d:response", _NS)
+            if entry.find(".//d:resourcetype/d:collection", _NS) is None
+            and entry.find(".//d:getetag", _NS) is not None
+        ]
+        documents = []
+        for start in range(0, len(hrefs), _BATCH):
+            batch = hrefs[start:start + _BATCH]
+            items = "".join(f"<d:href>{self._xml(href)}</d:href>" for href in batch)
+            _, tree = self._dav(
+                "REPORT", url,
+                f"<{multiget} {_XMLNS}><d:prop><d:getetag/><{data}/></d:prop>{items}</{multiget}>", "1",
             )
+            found = [text for text in (e.findtext(f".//{data}", "", _NS).strip()
+                                       for e in tree.findall("d:response", _NS)) if text]
+            documents += found
+            for _ in range(len(batch) - len(found)):
+                report.failed("item", "iCloud did not return it")
+            on_progress(min(start + _BATCH, len(hrefs)), len(hrefs))
+        return documents
 
-            if r.status_code in (207, 200):
-                (out_dir / "calendars.xml").write_text(r.text)
+    @staticmethod
+    def _xml(text: str) -> str:
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-        except Exception as e:
-            log.error("CalDAV export failed: %s", e)
-
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.CALENDAR, 1, 1, "Calendar exported"))
-        return out_dir
-
-    def _export_drive(self, dest_dir: Path, progress_cb: ProgressCallback | None) -> Path:
-        """Export iCloud Drive files via iCloud web API."""
-        out_dir = dest_dir / "apple" / "drive"
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.DRIVE, 0, 1, "Fetching iCloud Drive..."))
-
-        drive_ws = self._webservices.get("drivews", {})
-        drive_url = drive_ws.get("url")
-        if not drive_url:
-            log.warning("iCloud Drive webservice URL not available")
-            if progress_cb:
-                progress_cb(ExportProgress(DataType.DRIVE, 0, 0, "iCloud Drive not available"))
-            return out_dir
-
-        try:
-            # List root folder
-            r = self._session.post(
-                f"{drive_url}/retrieveItemDetailsInFolders",
-                json=[{"drivewsid": "FOLDER::com.apple.CloudDocs::root", "partialData": False}],
-                timeout=30,
+    def _export_contacts(self, dest_dir, progress_cb):
+        folder = data_scraper.utils.files.private_folder(dest_dir, "apple", "contacts")
+        report = data_scraper.utils.files.Report(self, folder, "contacts")
+        home = self._href(self._principal(CARDDAV_URL), "card:addressbook-home-set")
+        cards = []
+        for url, _ in self._collections(home, "card:addressbook"):
+            cards += self._documents(
+                url, "card:addressbook-multiget", "card:address-data", report,
+                lambda done, total: progress_cb(ExportProgress(DataType.CONTACTS, done, total, f"Contact {done}/{total}")),
             )
-            if r.status_code != 200:
-                log.warning("Failed to list iCloud Drive: %s", r.status_code)
-                return out_dir
+        text = "".join(card.replace("\r\n", "\n").replace("\n", "\r\n") + "\r\n" for card in cards)
+        data_scraper.utils.files.write(folder / "contacts.vcf", text.encode())
+        progress_cb(ExportProgress(DataType.CONTACTS, 1, 1, f"{len(cards)} contacts exported"))
+        report.finish(len(cards))
+        return folder
 
-            items = r.json()[0].get("items", [])
-            total = len(items)
-            if progress_cb:
-                progress_cb(ExportProgress(DataType.DRIVE, 0, total, f"Found {total} items"))
+    def _export_calendar(self, dest_dir, progress_cb):
+        folder = data_scraper.utils.files.private_folder(dest_dir, "apple", "calendar")
+        report = data_scraper.utils.files.Report(self, folder, "calendar entries")
+        home = self._href(self._principal(CALDAV_URL), "cal:calendar-home-set")
+        names = data_scraper.utils.files.Names()
+        count = 0
+        for url, name in self._collections(home, "cal:calendar"):
+            entries = self._documents(
+                url, "cal:calendar-multiget", "cal:calendar-data", report,
+                lambda done, total: progress_cb(ExportProgress(DataType.CALENDAR, done, total, f"{name}: {done}/{total}")),
+            )
+            count += len(entries)
+            target = names.claim(folder / (data_scraper.utils.files.safe_name(name, "calendar") + ".ics"))
+            data_scraper.utils.files.write(target, data_scraper.utils.formats.merge_calendars(name, entries))
+        progress_cb(ExportProgress(DataType.CALENDAR, 1, 1, f"{count} calendar entries exported"))
+        report.finish(count)
+        return folder
 
-            doc_ws = self._webservices.get("docws", {}).get("url", "")
-            for i, item in enumerate(items):
-                if item.get("type") == "FILE":
-                    zone = item.get("zone", "")
-                    doc_id = item.get("docwsid", "")
-                    fname = item.get("name", f"file_{i}")
-                    ext = item.get("extension", "")
-                    if ext:
-                        fname = f"{fname}.{ext}"
-                    try:
-                        dl = self._session.get(
-                            f"{doc_ws}/ws/com.apple.CloudDocs/download/by_id",
-                            params={"document_id": doc_id},
-                            timeout=60,
-                        )
-                        if dl.status_code == 200:
-                            dl_data = dl.json()
-                            pkg_url = dl_data.get("data_token", {}).get("url")
-                            if pkg_url:
-                                content = self._session.get(pkg_url, timeout=120).content
-                                (out_dir / fname.replace("/", "_")).write_bytes(content)
-                    except Exception as e:
-                        log.warning("Failed to download %s: %s", fname, e)
+    # -- Mail --
 
-                if progress_cb and (i % 5 == 0 or i == total - 1):
-                    progress_cb(ExportProgress(DataType.DRIVE, i + 1, total, f"Drive {i+1}/{total}"))
-
-        except Exception as e:
-            log.error("iCloud Drive export failed: %s", e)
-
-        return out_dir
-
-    def _export_photos(self, dest_dir: Path, progress_cb: ProgressCallback | None) -> Path:
-        """Export iCloud Photos via iCloud web API."""
-        out_dir = dest_dir / "apple" / "photos"
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        if progress_cb:
-            progress_cb(ExportProgress(DataType.PHOTOS, 0, 1, "Fetching iCloud Photos..."))
-
-        ckdb_ws = self._webservices.get("ckdatabasews", {})
-        ckdb_url = ckdb_ws.get("url")
-        if not ckdb_url:
-            log.warning("iCloud Photos webservice URL not available")
-            if progress_cb:
-                progress_cb(ExportProgress(DataType.PHOTOS, 0, 0, "iCloud Photos not available"))
-            return out_dir
-
+    def _mail_login(self):
+        address = self._mail_address or self._apple_id
+        local, _, domain = address.partition("@")
+        users = [local, address] if domain.lower() in MAIL_DOMAINS else [address]
         try:
-            # Query CloudKit for photos
-            query_url = f"{ckdb_url}/database/1/com.apple.photos.cloud/production/private/records/query"
-            query = {
-                "query": {
-                    "recordType": "CPLAsset",
-                    "filterBy": [],
-                },
-                "resultsLimit": 200,
-            }
-            r = self._session.post(query_url, json=query, timeout=30)
-            if r.status_code != 200:
-                log.warning("Failed to query iCloud Photos: %s", r.status_code)
-                return out_dir
+            for user in users:
+                connection = imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ssl.create_default_context(), timeout=60)
+                try:
+                    connection.login(user, self._password)
+                    return connection
+                except imaplib.IMAP4.error:
+                    connection.shutdown()
+        except OSError:
+            raise ExportError("Could not reach iCloud Mail. Check your connection and retry.") from None
+        raise ExportError("iCloud Mail refused the sign-in. Reconnect and enter your iCloud Mail address.")
 
-            records = r.json().get("records", [])
-            total = len(records)
-            if progress_cb:
-                progress_cb(ExportProgress(DataType.PHOTOS, 0, total, f"Found {total} photos"))
+    def _export_email(self, dest_dir, progress_cb):
+        files = data_scraper.utils.files
+        folder = files.private_folder(dest_dir, "apple", "email")
+        report = files.Report(self, folder, "messages")
+        connection = self._mail_login()
+        seen = 0
+        try:
+            for raw in connection.list()[1]:
+                match = re.match(rb'\((?P<flags>[^)]*)\) (?:"(?P<sep>.)"|NIL) (?P<name>.+)$', raw or b"")
+                if not match or b"\\noselect" in match["flags"].lower():
+                    continue
+                mailbox = match["name"].decode("ascii", "replace")
+                label = decode_mailbox(mailbox.strip('"'))
+                parts = label.split((match["sep"] or b"/").decode())
+                target = files.private_folder(folder, *(files.safe_name(part) for part in parts))
+                quoted = mailbox if mailbox.startswith('"') else f'"{mailbox}"'
+                if connection.select(quoted, readonly=True)[0] != "OK":
+                    report.failed(label, "iCloud Mail did not open this folder")
+                    continue
+                validity = (connection.response("UIDVALIDITY")[1] or [b"0"])[0] or b"0"
+                status, found = connection.uid("SEARCH", "ALL")
+                if status != "OK":
+                    report.failed(label, "iCloud Mail did not list this folder")
+                    continue
+                uids = (found[0] or b"").split()
+                saved = {path.stem.rsplit("_", 1)[-1] for path in target.glob("*.eml")}
+                for number, uid in enumerate(uids, 1):
+                    seen += 1
+                    key = f"{validity.decode()}-{uid.decode()}"
+                    if key not in saved:
+                        status, data = connection.uid("FETCH", uid, "(BODY.PEEK[])")
+                        body = next((part[1] for part in data or [] if isinstance(part, tuple)), None)
+                        if status == "OK" and body:
+                            files.write(target / f"{self._subject(body)}_{key}.eml", body)
+                        else:
+                            report.failed(f"{label} message {uid.decode()}", "iCloud Mail did not return it")
+                    if number % 10 == 0 or number == len(uids):
+                        progress_cb(ExportProgress(DataType.EMAIL, number, len(uids), f"{label}: {number}/{len(uids)}"))
+        except (imaplib.IMAP4.error, OSError):
+            raise ExportError(f"iCloud Mail closed the connection after {seen} messages. Export again to continue.") from None
+        finally:
+            try:
+                connection.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass
+        report.finish(seen)
+        return folder
 
-            for i, record in enumerate(records):
-                fields = record.get("fields", {})
-                filename = fields.get("filenameEnc", {}).get("value", f"photo_{i}.jpg")
-                res_field = fields.get("resOriginalRes", {})
-                download_url = res_field.get("value", {}).get("downloadURL")
+    @staticmethod
+    def _subject(raw: bytes) -> str:
+        try:
+            subject = email.message_from_bytes(raw, policy=email.policy.default)["Subject"]
+        except (ValueError, LookupError, IndexError, AttributeError):
+            subject = None
+        return data_scraper.utils.files.safe_name(str(subject or ""), "no subject", 80)
 
-                if download_url:
-                    try:
-                        content = self._session.get(download_url, timeout=120).content
-                        (out_dir / filename.replace("/", "_")).write_bytes(content)
-                    except Exception as e:
-                        log.warning("Failed to download photo %s: %s", filename, e)
-
-                if progress_cb and (i % 5 == 0 or i == total - 1):
-                    progress_cb(ExportProgress(DataType.PHOTOS, i + 1, total, f"Photo {i+1}/{total}"))
-
-        except Exception as e:
-            log.error("iCloud Photos export failed: %s", e)
-
-        return out_dir
+    def _forget(self):
+        self._session = requests.Session()
+        self._apple_id = self._password = self._mail_address = None
 
     def disconnect(self) -> None:
         super().disconnect()
-        self._dsid = None
-        self._webservices = {}
-        self._session = requests.Session()
-        delete_token("apple")
+        self._forget()
+        data_scraper.utils.storage.delete_token("apple")

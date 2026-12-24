@@ -14,21 +14,19 @@
 ## Features
 
 - **Gmail via Composio** — use your OpenFactory account to export Gmail as JSON
-- **Google** — Gmail, Contacts, Calendar, Drive, experimental Photos
+- **Google** — Gmail, Contacts, Calendar, Drive and the photos you pick
 - **Microsoft** — Outlook Mail, Contacts, Calendar, OneDrive
-- **Apple** *(experimental)* — Contacts, Calendar, iCloud Drive
+- **Apple** *(beta)* — iCloud Mail, Contacts, Calendar
+
+If an export is interrupted, export again to the same folder and it continues. Anything that could not be saved is listed in a `not-saved.txt` file next to the data, and the app says that the export is incomplete.
 
 Connect to a provider, select the data types you want and choose a local destination. For Gmail via Composio, the messages pass through Composio and OpenFactory. The direct providers use their own APIs.
 
 ## Install
 
-### Option A — Debian or Ubuntu package
+### Option A — In an OpenFactory image
 
-```bash
-sudo apt install cloud-scraper
-```
-
-Available from the [OpenFactory package repository](https://openfactory.tech). Installs to `/opt/openfactory/cloud-scraper/` with a desktop entry and `/usr/bin/cloud-scraper` launcher.
+Select **Cloud Scraper** when you build an image at [OpenFactory](https://openfactory.tech). The package installs to `/opt/openfactory/cloud-scraper/` with a desktop entry and the `/usr/bin/cloud-scraper` launcher.
 
 ### Option B — From source
 
@@ -63,26 +61,36 @@ The app holds your OpenFactory session in memory. **Disconnect** clears that ses
 
 ### Google direct connection
 
-For direct Google access, place your desktop OAuth credentials at one of these paths.
+Google requires a sign-in file of your own. You set it up once.
 
-- `~/.config/data-scraper/google-credentials.json`
-- `/opt/openfactory/cloud-scraper/credentials/google.json` (administrator setup)
+1. Create a project in [Google Cloud Console](https://console.cloud.google.com/) and enable the Gmail, People, Calendar, Drive and Photos Picker APIs.
+2. Set up the consent screen. **Personal** limits the project to your own account and shows no warning. With **External** in testing, Google ends the sign-in after seven days.
+3. Create an OAuth client of the type **Desktop app** and download its JSON file.
+4. Select **Connect** on the Google card and choose that file.
 
-Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials) (Desktop app type).
+An administrator can place the file at `/opt/openfactory/cloud-scraper/credentials/google.json` instead.
+
+Google doesn't let apps read a whole photo library. The app opens Google's picker, where you can choose up to 2,000 photos and videos at a time. Google removes the location from picked photos and re-encodes videos. For the complete library in original quality, use [Google Takeout](https://takeout.google.com/). Forms, sites and maps in Drive have no file version and are listed in `not-saved.txt`. Messages in Spam and Trash are not exported.
 
 ### Microsoft
 
-For direct Microsoft access, create `~/.config/data-scraper/microsoft.json` with your client ID.
+Microsoft requires an app registration of your own. You set it up once.
 
-```json
-{"client_id": "your-azure-app-client-id"}
-```
+1. Open [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) and create one that allows any tenant and personal Microsoft accounts.
+2. Under **Authentication**, turn on public client flows.
+3. Select **Connect** on the Microsoft card and paste the application (client) ID. No client secret is needed.
 
-Register an app at [Azure Portal](https://portal.azure.com) with the "Mobile and desktop applications" platform.
+An administrator can provide the ID in `/opt/openfactory/cloud-scraper/credentials/microsoft.json` as `{"client_id": "…"}` instead. OneNote notebooks and shared shortcuts in OneDrive are listed in `not-saved.txt`.
 
-### Apple (experimental)
+### Apple (beta)
 
-Uses Apple ID + app-specific password (no OAuth). Generate an app-specific password at [appleid.apple.com](https://appleid.apple.com/account/manage) under Sign-In and Security.
+1. Turn on two-factor authentication for your Apple Account.
+2. Create an app-specific password at [account.apple.com](https://account.apple.com/account/manage) under **Sign-In and Security**. Your normal password doesn't work and should never be entered in another app.
+3. Select **Connect** on the Apple card. If your Apple Account email is not an iCloud address, also enter your iCloud Mail address.
+
+The app keeps the password in your desktop keyring. **Disconnect** deletes it there, and you can revoke it at Apple at any time.
+
+Apple doesn't let other apps read iCloud Drive or iCloud Photos. Request a copy of both at [privacy.apple.com](https://privacy.apple.com/).
 
 ## Export Formats
 
@@ -93,7 +101,7 @@ Uses Apple ID + app-specific password (no OAuth). Generate an app-specific passw
 | Contacts | `.vcf` (vCard 3.0) |
 | Calendar | `.ics` (iCalendar) |
 | Drive / OneDrive | Original files |
-| Photos | Original files |
+| Picked Google photos | Image and video files |
 
 ## Requirements
 
@@ -115,10 +123,10 @@ sudo dnf install gtk4-devel libadwaita-devel python3-gobject python3-requests
 
 ## Offline tests
 
-Run the Composio integration tests without signing in or accessing a mailbox.
+The tests replace the network, so they need no account.
 
 ```bash
-python3 -m unittest discover -s tests
+venv/bin/python -m unittest discover -s tests -t .
 ```
 
 ## License

@@ -1,7 +1,8 @@
 """Read Gmail through an explicitly approved OpenFactory connection."""
 
+import hashlib
 import json
-import tempfile
+import os
 import time
 import webbrowser
 from pathlib import Path
@@ -9,14 +10,28 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
-from data_scraper.providers.base import BaseProvider, DataType, ExportProgress, ProgressCallback
+import data_scraper.utils.files
+import data_scraper.utils.http
+from data_scraper.providers.base import BaseProvider, DataType, ExportError, ExportProgress, ProgressCallback
 
 _SITE = "https://build.openfactory.tech"
 _API = "/proxy/integrations/composio"
 
 
-class ComposioError(Exception):
+_PAGE_ATTEMPTS = 6
+_RESUME_SECONDS = 24 * 3600
+
+
+class ComposioError(ExportError):
     """Safe to display. Never include request bodies, tokens or remote errors."""
+
+
+class ComposioUnavailable(ComposioError):
+    """A failure that may pass, so the pages read so far are worth keeping."""
+
+    def __init__(self, message: str, response=None):
+        super().__init__(message)
+        self.response = response
 
 
 class ComposioGmailProvider(BaseProvider):
@@ -51,10 +66,13 @@ class ComposioGmailProvider(BaseProvider):
             if response.status_code == 409:
                 raise ComposioError("Check your Gmail connections in OpenFactory settings.")
             if not 200 <= response.status_code < 300:
-                raise ComposioError(f"OpenFactory returned HTTP {response.status_code}. Please retry.")
+                message = f"OpenFactory returned HTTP {response.status_code}. Please retry."
+                if response.status_code in data_scraper.utils.http.RETRY_STATUS:
+                    raise ComposioUnavailable(message, response)
+                raise ComposioError(message)
             return response.json()
         except (requests.RequestException, ValueError):
-            raise ComposioError("Could not reach OpenFactory. Check your connection and retry.") from None
+            raise ComposioUnavailable("Could not reach OpenFactory. Check your connection and retry.") from None
 
     def _sign_in(self, progress):
         start = self._request("/device-auth/start", {"client_name": "Cloud Scraper"})
@@ -121,6 +139,37 @@ class ComposioGmailProvider(BaseProvider):
         self.disconnect()
         return False
 
+    def _page(self, body: dict) -> dict:
+        """Read one page, waiting out brief failures."""
+        for attempt in range(_PAGE_ATTEMPTS):
+            try:
+                page = self._request(f"{_API}/gmail/export", body)
+                break
+            except ComposioUnavailable as exc:
+                if attempt == _PAGE_ATTEMPTS - 1:
+                    raise
+                time.sleep(data_scraper.utils.http.retry_delay(attempt, exc.response))
+        if not isinstance(page, dict) or not isinstance(page.get("messages"), list):
+            raise ComposioError("Incomplete Gmail response. Please retry.")
+        if not all(isinstance(message, dict) and message.get("messageId") for message in page["messages"]):
+            raise ComposioError("Incomplete Gmail message. Please retry.")
+        token = page.get("next_page_token")
+        if token and not isinstance(token, str):
+            raise ComposioError("Gmail pagination stalled. Please retry.")
+        return page
+
+    @staticmethod
+    def _saved_state(state: Path, partial: Path) -> dict:
+        """Return where an interrupted export stopped, or an empty start."""
+        try:
+            saved = json.loads(state.read_text())
+            if (time.time() - state.stat().st_mtime < _RESUME_SECONDS and saved["token"]
+                    and partial.stat().st_size >= saved["size"] > 0 and saved["count"] >= 0):
+                return saved
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return {"token": None, "size": 0, "count": 0}
+
     def export_data(
         self, data_types: list[DataType], dest_dir: Path, progress_cb: ProgressCallback | None = None,
     ) -> dict[DataType, Path]:
@@ -129,43 +178,58 @@ class ComposioGmailProvider(BaseProvider):
         if not self._authenticated:
             raise ComposioError("Connect your Gmail account first.")
 
-        # Keep incomplete pages out of the final archive. A fresh private
-        # filename also preserves older exports when switching Gmail accounts.
+        # An interrupted export stays in hidden private files and continues from
+        # its last complete page. Only a finished archive gets a .json name.
         dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = hashlib.sha256(self._connection_id.encode()).hexdigest()[:16]
+        partial, state = dest_dir / f".gmail-{key}.part", dest_dir / f".gmail-{key}.state"
+        saved = self._saved_state(state, partial)
         body = {"connection_id": self._connection_id}
-        seen = set()
-        count = 0
-        output = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=dest_dir, prefix="gmail-", suffix=".part", delete=False,
-        )
-        partial = Path(output.name)
-        target = partial.with_suffix(".json")
+        page = None
+        if saved["token"]:
+            try:
+                page = self._page({**body, "page_token": saved["token"]})
+            except ComposioError:
+                if not self._authenticated:
+                    raise
+                # Gmail may have dropped the old position. Start again only if
+                # the service itself works, so an outage never costs the pages.
+                page = self._page(body)
+                saved = {"token": None, "size": 0, "count": 0}
+        count, token, seen = saved["count"], saved["token"], {saved["token"]}
         try:
-            with output:
-                output.write("[")
+            with open(os.open(partial, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as output:
+                output.truncate(saved["size"])
+                output.seek(0, os.SEEK_END)
+                if not saved["size"]:
+                    output.write(b"[")
                 while True:
-                    page = self._request(f"{_API}/gmail/export", body)
-                    if not isinstance(page, dict) or not isinstance(page.get("messages"), list):
-                        raise ComposioError("Incomplete Gmail response. Please retry.")
+                    page = page or self._page({**body, "page_token": token} if token else body)
                     for message in page["messages"]:
-                        if not isinstance(message, dict) or not message.get("messageId"):
-                            raise ComposioError("Incomplete Gmail message. Please retry.")
-                        if count:
-                            output.write(",")
-                        output.write("\n")
-                        json.dump(message, output, ensure_ascii=False)
+                        output.write(b",\n" if count else b"\n")
+                        output.write(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace"))
                         count += 1
-                    token = page.get("next_page_token")
                     if progress_cb:
                         progress_cb(ExportProgress(DataType.EMAIL, count, 0, f"Read {count} Gmail messages"))
+                    token, page = page.get("next_page_token"), None
                     if not token:
                         break
-                    if not isinstance(token, str) or token in seen:
+                    if token in seen:
                         raise ComposioError("Gmail pagination stalled. Please retry.")
                     seen.add(token)
-                    body["page_token"] = token
-                output.write("\n]\n")
-            partial.replace(target)
-        finally:
-            partial.unlink(missing_ok=True)
+                    output.flush()
+                    data_scraper.utils.files.write(state, json.dumps(
+                        {"token": token, "size": output.tell(), "count": count},
+                    ).encode())
+                output.write(b"\n]\n")
+        except ComposioUnavailable as exc:
+            raise ComposioUnavailable(f"{exc} {count} messages are kept. Export again to continue.") from None
+        except ComposioError:
+            if self._authenticated:
+                partial.unlink(missing_ok=True)
+                state.unlink(missing_ok=True)
+            raise
+        target = data_scraper.utils.files.unused(dest_dir / time.strftime("gmail-%Y-%m-%d.json"))
+        partial.replace(target)
+        state.unlink(missing_ok=True)
         return {DataType.EMAIL: target}

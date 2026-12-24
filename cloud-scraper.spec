@@ -1,5 +1,5 @@
 Name:           cloud-scraper
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Export personal cloud data to local files
 License:        AGPL-3.0-only
@@ -11,7 +11,6 @@ Requires:       python3 >= 3.11
 Requires:       python3-gobject
 Requires:       python3-requests
 Requires:       python3-cryptography
-Requires:       python3-protobuf
 %if 0%{?suse_version}
 Requires:       typelib-1_0-Gtk-4_0
 Requires:       typelib-1_0-Adw-1
@@ -45,6 +44,11 @@ bash setup.sh --package "%{buildroot}"
 %{_bindir}/cloud-scraper
 
 %changelog
+* Thu Dec 24 2026 OpenFactory <dev@openfactory.tech> - 0.3.0-1
+- Export iCloud Mail, Contacts and Calendar through Apple's supported services.
+- Report incomplete exports and continue them instead of starting over.
+- Set up Google and Microsoft sign-in inside the app.
+
 * Mon Dec 21 2026 OpenFactory <dev@openfactory.tech> - 0.2.0-1
 - Add Composio Gmail export and stage provider SDKs offline.
 

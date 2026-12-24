@@ -1,3 +1,14 @@
+cloud-scraper (0.3.0) stable; urgency=medium
+
+  * Export iCloud Mail, Contacts and Calendar through Apple's supported services.
+  * Report incomplete exports and continue them instead of starting over.
+  * Keep OneDrive and Google Drive folders and files with the same name.
+  * Write valid calendars with time zones, repeats and changed dates.
+  * Choose Google Photos with Google's picker.
+  * Set up Google and Microsoft sign-in inside the app.
+
+ -- OpenFactory <dev@openfactory.tech>  Thu, 24 Dec 2026 18:00:00 +0000
+
 cloud-scraper (0.2.0) stable; urgency=medium
 
   * Add Composio Gmail export and stage provider SDKs offline.

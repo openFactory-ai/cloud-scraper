@@ -1,7 +1,9 @@
 """Main application window with provider cards and progress panel."""
 
 import logging
+import tempfile
 import threading
+import webbrowser
 from pathlib import Path
 
 import gi
@@ -11,8 +13,8 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Gtk, Adw, GLib, Gdk
 
-from data_scraper.providers.base import BaseProvider, DataType, ExportProgress
-from data_scraper.providers.composio import ComposioError, ComposioGmailProvider
+from data_scraper.providers.base import BaseProvider, DataType, ExportError, ExportProgress
+from data_scraper.providers.composio import ComposioGmailProvider
 from data_scraper.providers.google import GoogleProvider
 from data_scraper.providers.microsoft import MicrosoftProvider
 from data_scraper.providers.apple import AppleProvider
@@ -42,7 +44,7 @@ _CSS = """
     font-weight: 700;
     letter-spacing: 1.2px;
     text-transform: uppercase;
-    color: @dim_label_color;
+    opacity: 0.7;
 }
 .flash-btn {
     padding: 10px 36px;
@@ -228,7 +230,10 @@ class DataScraperWindow(Adw.ApplicationWindow):
     def _on_provider_connect(self, card_widget, provider: BaseProvider, card: ProviderCard):
         """Handle provider authentication in a background thread."""
         if isinstance(provider, AppleProvider):
-            self._show_apple_auth_dialog(provider, card)
+            if provider.has_saved_sign_in:
+                self._authenticate(provider, card)
+            else:
+                self._show_apple_auth_dialog(provider, card)
             return
         if isinstance(provider, ComposioGmailProvider):
             dialog = Adw.MessageDialog(
@@ -250,7 +255,65 @@ class DataScraperWindow(Adw.ApplicationWindow):
                            if choice == "connect" else None)
             dialog.present()
             return
+        if provider.needs_setup:
+            self._show_setup_dialog(provider, card)
+            return
         self._authenticate(provider, card)
+
+    def _show_setup_dialog(self, provider: BaseProvider, card: ProviderCard):
+        """Collect the app registration that Google or Microsoft requires."""
+        google = isinstance(provider, GoogleProvider)
+        if google:
+            steps = (
+                "Google asks for your own free sign-in file. You need to do this once.\n\n"
+                "1. Create a project in Google Cloud Console and enable the Gmail, People, Calendar, "
+                "Drive and Photos Picker APIs.\n"
+                "2. Set up the consent screen. Choose Personal if it is offered.\n"
+                "3. Create an OAuth client of the type Desktop app and download its JSON file.\n"
+                "4. Choose that file here."
+            )
+            address = "https://console.cloud.google.com/auth/clients"
+        else:
+            steps = (
+                "Microsoft asks for your own free app registration. You need to do this once.\n\n"
+                "1. Open App registrations and create one that allows any tenant and personal accounts.\n"
+                "2. Under Authentication, turn on public client flows.\n"
+                "3. Paste the application (client) ID here. No client secret is needed."
+            )
+            address = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        dialog = Adw.MessageDialog(transient_for=self, heading=f"Set up {provider.name} sign-in", body=steps)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        site = Gtk.Button(label="Open Google Cloud Console" if google else "Open App Registrations")
+        site.connect("clicked", lambda _: webbrowser.open(address))
+        box.append(site)
+        entry = Gtk.Entry(placeholder_text="Application (client) ID", activates_default=True)
+        if not google:
+            box.append(entry)
+        dialog.set_extra_child(box)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("save", "Choose File" if google else "Save and Connect")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+
+        def save(value):
+            try:
+                provider.save_client(value)
+            except (ExportError, OSError) as exc:
+                self._toast_overlay.add_toast(Adw.Toast(title=str(exc)))
+                return
+            self._authenticate(provider, card)
+
+        def on_response(_, choice):
+            if choice != "save":
+                return
+            if google:
+                choose_path(self, "Choose the Google Client File", Gtk.FileChooserAction.OPEN, save,
+                            pattern="*.json", kind="Google client files")
+            else:
+                save(entry.get_text())
+
+        dialog.connect("response", on_response)
+        dialog.present()
 
     def _authenticate(self, provider, card):
         card.set_sensitive(False)
@@ -258,10 +321,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         def auth_thread():
             try:
-                if isinstance(provider, (ComposioGmailProvider, MicrosoftProvider)):
-                    success = provider.authenticate(lambda text: GLib.idle_add(card.set_status, text))
-                else:
-                    success = provider.authenticate()
+                success = provider.authenticate(lambda text: GLib.idle_add(card.set_status, text))
             except Exception as e:
                 log.error("Sign-in for %s failed (%s)", provider.name, type(e).__name__)
                 provider.last_error = "Sign-in failed. Please reconnect."
@@ -274,10 +334,14 @@ class DataScraperWindow(Adw.ApplicationWindow):
         """Show a dialog to collect Apple ID credentials."""
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Apple ID Sign In",
+            heading="Connect iCloud",
             body=(
-                "Enter your Apple ID and an app-specific password.\n"
-                "Generate one at appleid.apple.com → Sign-In and Security → App-Specific Passwords"
+                "Enter your Apple Account email and an app-specific password. Your normal password "
+                "won't work.\n\n"
+                "Create one at account.apple.com under Sign-In and Security, App-Specific Passwords. "
+                "It is kept in your desktop keyring, and you can revoke it there at any time.\n\n"
+                "Apple doesn't let other apps read iCloud Drive or iCloud Photos. Request a copy of those "
+                "at privacy.apple.com."
             ),
         )
 
@@ -285,13 +349,18 @@ class DataScraperWindow(Adw.ApplicationWindow):
         box.set_margin_start(24)
         box.set_margin_end(24)
 
-        email_entry = Gtk.Entry(placeholder_text="Apple ID (email)")
+        email_entry = Gtk.Entry(placeholder_text="Apple Account email")
         box.append(email_entry)
 
-        password_entry = Gtk.PasswordEntry()
-        password_entry.set_placeholder_text("App-specific password")
-        password_entry.set_show_peek_icon(True)
+        password_entry = Gtk.PasswordEntry(placeholder_text="App-specific password", show_peek_icon=True)
         box.append(password_entry)
+
+        mail_entry = Gtk.Entry(placeholder_text="iCloud Mail address, if different")
+        box.append(mail_entry)
+
+        site = Gtk.Button(label="Open account.apple.com")
+        site.connect("clicked", lambda _: webbrowser.open("https://account.apple.com/account/manage"))
+        box.append(site)
 
         dialog.set_extra_child(box)
         dialog.add_response("cancel", "Cancel")
@@ -302,9 +371,13 @@ class DataScraperWindow(Adw.ApplicationWindow):
             if response == "signin":
                 apple_id = email_entry.get_text().strip()
                 password = password_entry.get_text().strip()
+                mail_address = mail_entry.get_text().strip()
                 if apple_id and password:
+                    card.set_sensitive(False)
+                    card.set_status("Connecting…")
+
                     def auth():
-                        success = provider.set_credentials(apple_id, password)
+                        success = provider.set_credentials(apple_id, password, mail_address)
                         GLib.idle_add(self._on_auth_done, provider, card, success)
                     threading.Thread(target=auth, daemon=True).start()
 
@@ -373,7 +446,6 @@ class DataScraperWindow(Adw.ApplicationWindow):
                     actual_source = source_iso
                 else:
                     # Live CD — copy from medium
-                    import tempfile
                     work = Path(tempfile.mkdtemp(prefix="cloud-iso-live-"))
                     actual_source = builder.copy_live_iso(env, work)
 
@@ -446,6 +518,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         def export_thread():
             saved = 0
             failures = []
+            notes = []
             try:
                 self._dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 for provider, data_types in export_plan:
@@ -457,7 +530,8 @@ class DataScraperWindow(Adw.ApplicationWindow):
                                 saved += 1
                             else:
                                 failures.append(label)
-                        except ComposioError as e:
+                            notes.extend(provider.notes)
+                        except ExportError as e:
                             failures.append(f"{label} — {e}")
                         except Exception as e:
                             log.error("Export failed for %s (%s)", label, type(e).__name__)
@@ -466,11 +540,11 @@ class DataScraperWindow(Adw.ApplicationWindow):
             except OSError:
                 failures.append("Unable to open the destination folder")
             finally:
-                GLib.idle_add(self._on_export_done, saved, failures)
+                GLib.idle_add(self._on_export_done, saved, failures, notes)
 
         threading.Thread(target=export_thread, daemon=True).start()
 
-    def _on_export_done(self, saved: int, failures: list[str]):
+    def _on_export_done(self, saved: int, failures: list[str], notes: list[str]):
         self._exporting = False
         self._providers_box.set_sensitive(True)
         self._dest_subtitle.set_sensitive(True)
@@ -481,7 +555,9 @@ class DataScraperWindow(Adw.ApplicationWindow):
         self._flash_btn.set_sensitive(True)
         message = f"Saved {saved} data type(s) to {self._dest_dir}"
         if failures:
-            message += "\nFailed to export " + ", ".join(failures)
+            message += "\nNot complete: " + "\n".join(failures)
+        if notes:
+            message += "\n" + "\n".join(notes)
         self._progress.finish(message, failed=bool(failures))
         title = "Export incomplete" if failures else f"Export complete — {saved} data types saved"
         self._toast_overlay.add_toast(Adw.Toast(title=title))

@@ -22,7 +22,8 @@ DATA_TYPE_LABELS = {
 # Per-provider label overrides
 PROVIDER_LABELS = {
     "Microsoft": {DataType.DRIVE: "OneDrive"},
-    "Apple": {DataType.DRIVE: "iCloud Drive"},
+    "Google": {DataType.PHOTOS: "Photos you pick"},
+    "Apple": {DataType.EMAIL: "iCloud Mail"},
 }
 
 

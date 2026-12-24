@@ -10,7 +10,7 @@ from pathlib import Path
 from gi.repository import Gtk, Adw, Gio
 
 
-def choose_path(parent, title, action, callback, folder=None):
+def choose_path(parent, title, action, callback, folder=None, *, pattern="*.iso", kind="ISO Images"):
     """One native chooser for GTK 4.8 and newer, limited to local paths."""
     dialog = Gtk.FileChooserNative.new(title, parent, action, None, None)
     parent._file_chooser = dialog
@@ -18,11 +18,10 @@ def choose_path(parent, title, action, callback, folder=None):
     if folder.is_dir():
         dialog.set_current_folder(Gio.File.new_for_path(str(folder)))
     if action == Gtk.FileChooserAction.OPEN:
-        iso_filter = Gtk.FileFilter()
-        iso_filter.set_name("ISO Images")
-        iso_filter.add_pattern("*.iso")
-        iso_filter.add_mime_type("application/x-iso9660-image")
-        dialog.add_filter(iso_filter)
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name(kind)
+        file_filter.add_pattern(pattern)
+        dialog.add_filter(file_filter)
     elif action == Gtk.FileChooserAction.SAVE:
         dialog.set_current_name("cloud-export.iso")
 

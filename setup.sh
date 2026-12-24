@@ -19,15 +19,8 @@ if [[ ${1:-} == --package ]]; then
     # Only the pure-Python provider SDKs and their Python dependencies.
     # The app and Composio also work when no SDK wheels are available.
     shopt -s nullglob
-    for wheel in vendor/{google_*,googleapis_common_protos,httplib2,msal,oauthlib,proto_plus,pyasn1,pyasn1_modules,pyjwt,pyparsing,requests_oauthlib,rsa,uritemplate}-*-none-any.whl; do
+    for wheel in vendor/{google_auth,google_auth_oauthlib,icalendar,msal,oauthlib,pyasn1,pyasn1_modules,pyjwt,python_dateutil,requests_oauthlib,rsa,six,typing_extensions,tzdata}-*-none-any.whl; do
         python3 -m zipfile -e "$wheel" "$app/sdk"
-    done
-    # Drop unrelated Google service descriptions (over 90 MiB).
-    for doc in "$app"/sdk/googleapiclient/discovery_cache/documents/*.json; do
-        case ${doc##*/} in
-            oauth2.*|gmail.*|people.*|calendar.*|drive.*|photoslibrary.*) ;;
-            *) rm "$doc" ;;
-        esac
     done
     exit 0
 fi
