@@ -15,11 +15,20 @@ log = logging.getLogger(__name__)
 
 _SERVICE = APP_ID
 
+# Sign-ins of this session, for desktops without a keyring.
+_session: dict[str, dict] = {}
+
+
+def keep_in_memory() -> None:
+    """Never touch the desktop keyring in this process."""
+    global HAS_KEYRING
+    HAS_KEYRING = False
+
 
 def store_token(provider: str, token_data: dict) -> None:
     """Store an OAuth token for a provider."""
+    _session[provider] = token_data
     if not HAS_KEYRING:
-        log.warning("keyring not available — tokens will not persist across sessions")
         return
     try:
         keyring.set_password(_SERVICE, provider, json.dumps(token_data))
@@ -29,8 +38,8 @@ def store_token(provider: str, token_data: dict) -> None:
 
 def load_token(provider: str) -> dict | None:
     """Load a stored OAuth token for a provider."""
-    if not HAS_KEYRING:
-        return None
+    if provider in _session or not HAS_KEYRING:
+        return _session.get(provider)
     try:
         data = keyring.get_password(_SERVICE, provider)
         if data:
@@ -42,6 +51,7 @@ def load_token(provider: str) -> dict | None:
 
 def delete_token(provider: str) -> None:
     """Remove a stored token for a provider."""
+    _session.pop(provider, None)
     if not HAS_KEYRING:
         return
     try:

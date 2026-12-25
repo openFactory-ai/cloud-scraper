@@ -1,3 +1,11 @@
+cloud-scraper (0.5.0) stable; urgency=medium
+
+  * Export on another computer over SSH, with the sign-ins made on this one.
+  * Stop before the disk is full, and say so.
+  * List the local time at which each iCloud photo was taken.
+
+ -- OpenFactory <dev@openfactory.tech>  Fri, 25 Dec 2026 03:27:58 +0000
+
 cloud-scraper (0.4.0) stable; urgency=medium
 
   * Export the iCloud photo library after signing in on Apple's own page.

@@ -61,6 +61,9 @@ class ICloudPhotosTest(tests.fakes.OfflineTest):
         for kind in photos._SUFFIXES:
             self.routes["GET", FILES + kind] = lambda *_: reply(b"abc")
 
+    def names(self, *parts):
+        return [name for name in super().names(*parts) if not name.endswith("photos.jsonl")]
+
     def _query(self, request, query):
         body = json.loads(request.body)
         if body["query"]["recordType"] == "CheckIndexingState":
@@ -169,6 +172,17 @@ class ICloudPhotosTest(tests.fakes.OfflineTest):
         report = (self.folder / "apple/photos/not-saved.txt").read_text()
         for text in ("Lost_", "did not send the original", "counts 5 photos but listed 3", "still indexing"):
             self.assertIn(text, report)
+
+    def test_index_lists_local_times(self):
+        self.login()
+        self.lists["PrimarySync", False] = [photo(1), photo(2, **fields(timeZoneOffset=3600))]
+        self.lists["PrimarySync", True] = [photo(3)]
+        for _ in range(2):
+            self.export()
+        rows = [json.loads(line) for line in (self.folder / "apple/photos/photos.jsonl").read_text().splitlines()]
+        self.assertEqual([(row["folder"], row["taken"]) for row in rows], [
+            ("", "2025-12-24T10:13:20-08:00"), ("", "2025-12-24T19:13:20+01:00"), ("hidden", "2025-12-24T10:13:20-08:00")])
+        self.assertTrue(any(rows[0]["id"] in name for name in self.names("apple/photos")))
 
     def test_a_list_that_breaks_off_is_not_complete(self):
         self.login()

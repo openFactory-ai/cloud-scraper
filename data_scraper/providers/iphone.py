@@ -81,6 +81,7 @@ class IPhoneProvider(data_scraper.providers.base.BaseProvider):
     icon_name = "phone-symbolic"
     experimental = True
     supported_data_types = [DataType.MESSAGES]
+    local_data_types = (DataType.MESSAGES,)
 
     def __init__(self):
         super().__init__()

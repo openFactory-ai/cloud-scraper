@@ -90,6 +90,7 @@ def _taken(fields: dict) -> datetime.datetime | None:
 class ICloudPhotosProvider(data_scraper.providers.base.BaseProvider):
     name = "iCloud Photos"
     icon_name = "image-x-generic-symbolic"
+    token_name = "icloud-photos"
     experimental = True
     supported_data_types = [DataType.PHOTOS]
 
@@ -245,11 +246,14 @@ class ICloudPhotosProvider(data_scraper.providers.base.BaseProvider):
                     plan.append((scope, zone, index, pathlib.PurePath(place, part), count))
         expected = sum(count for *_, count in plan)
         done = 0
+        index_file = folder / "photos.jsonl"
+        files.write(index_file, b"")
         for scope, zone, index, place, count in plan:
             listed = 0
             for asset, original in self._photos(scope, zone, index):
                 listed += 1
                 self._save(asset, original, folder, place, report)
+                self._note(index_file, asset, place)
                 progress_cb(ExportProgress(DataType.PHOTOS, min(done + listed, expected), expected,
                                            f"Saved {done + listed} of {max(expected, done + listed)} photos"))
             done += listed
@@ -260,6 +264,16 @@ class ICloudPhotosProvider(data_scraper.providers.base.BaseProvider):
         if done < expected * _COMPLETE:
             raise ExportError(f"Apple listed only {done} of {expected} photos. Export again to continue.")
         return folder
+
+    @staticmethod
+    def _note(index_file: pathlib.Path, asset: dict, place: pathlib.PurePath) -> None:
+        """Add a photo to the index. File times can't hold the time zone in which it was taken."""
+        taken = _taken(asset["fields"])
+        zone = datetime.timezone(datetime.timedelta(seconds=_value(asset["fields"], "timeZoneOffset") or 0))
+        with open(index_file, "a") as output:
+            output.write(json.dumps({
+                "id": data_scraper.utils.files.short_id(asset["recordName"]), "folder": "" if place == pathlib.PurePath() else str(place),
+                "taken": taken and taken.replace(tzinfo=zone).isoformat(timespec="seconds")}) + "\n")
 
     def _photos(self, scope: str, zone: dict, index: str):
         """Yield each photo with the record that holds its original files."""

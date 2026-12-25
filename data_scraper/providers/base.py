@@ -6,6 +6,8 @@ import enum
 import pathlib
 import typing
 
+import data_scraper.utils.storage
+
 
 class DataType(enum.Enum):
     EMAIL = "email"
@@ -39,6 +41,10 @@ class BaseProvider(abc.ABC):
     icon_name: str = ""
     supported_data_types: list[DataType] = []
     experimental: bool = False
+    # Name under which the sign-in is saved.
+    token_name: str = ""
+    # Data that needs the person or a device at this computer during the export.
+    local_data_types: tuple[DataType, ...] = ()
 
     def __init__(self):
         self._authenticated = False
@@ -46,6 +52,8 @@ class BaseProvider(abc.ABC):
         self.last_error: str | None = None
         # Remarks about the last export that are not failures.
         self.notes: list[str] = []
+        # Whether nobody is there to sign in, as in an export on another computer.
+        self._unattended = False
 
     @property
     def is_authenticated(self) -> bool:
@@ -64,6 +72,21 @@ class BaseProvider(abc.ABC):
     def authenticate(self, progress: typing.Callable[[str], None] = lambda message: None) -> bool:
         """Run the sign-in flow. Returns True on success."""
         ...
+
+    def hand_over(self) -> dict | None:
+        """Return the sign-in for use on another computer."""
+        return data_scraper.utils.storage.load_token(self.token_name)
+
+    def take_over(self, sign_in: dict) -> bool:
+        """Continue a sign-in from another computer, without asking the person."""
+        self._unattended = True
+        data_scraper.utils.storage.store_token(self.token_name, sign_in)
+        return self.authenticate()
+
+    def renew(self) -> bool:
+        """Refresh the sign-in before an export is repeated."""
+        sign_in = self.hand_over()
+        return bool(sign_in) and self.take_over(sign_in)
 
     def _exporters(self) -> dict[DataType, typing.Callable]:
         """Map each data type to a function(dest_dir, progress_cb) -> path."""

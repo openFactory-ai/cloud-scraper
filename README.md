@@ -113,6 +113,22 @@ Messages isn't on icloud.com and its iCloud copy is end-to-end encrypted, so the
 
 **Choose a Backup** reads an existing Finder, iTunes or `idevicebackup2` backup instead. Each conversation gets a folder with `messages.txt`, `messages.jsonl` and its attachments. `sms.db` is the original database. It can still contain messages you deleted recently. Attachments that are only in iCloud are listed in `not-saved.txt`.
 
+## Export on another computer
+
+Use this for a server with more space or a faster connection. You sign in on the computer in front of you, and the export runs on the other one.
+
+```bash
+cloud-scraper --remote server:/data/cloud-export
+```
+
+1. `ssh server` must work without asking for a password. The server needs Python 3.11+ with `requests` and `cryptography`. Cloud Scraper copies itself there, so it doesn't have to be installed.
+2. Select **Connect** on each account as usual. The sign-in pages open in your own browser.
+3. Select **Start Export**. The app sends the sign-ins over SSH and shows the progress. You can close the window or turn this computer off. Run the same command again to see how far it is or how it ended.
+
+The server keeps the sign-ins in memory only, until the export ends. **Disconnect** can end the sign-in there as well, so wait until the export is done. Incomplete parts are repeated without you. Photos you pick at Google and iPhone Messages need this computer and can't run there. To stop an export, run `ssh server pkill -f remote_job.py`.
+
+This replaces sign-in with a device code, which Google [doesn't allow](https://developers.google.com/identity/protocols/oauth2/limited-input-device#allowedscopes) for Gmail, contacts, calendars and a whole Drive.
+
 ## Export Formats
 
 | Data Type | Format |
@@ -123,7 +139,7 @@ Messages isn't on icloud.com and its iCloud copy is end-to-end encrypted, so the
 | Calendar | `.ics` (iCalendar) |
 | Drive / OneDrive | Original files |
 | Picked Google photos | Image and video files |
-| iCloud Photos | Original image and video files |
+| iCloud Photos | Original image and video files. `photos.jsonl` lists when each was taken, in local time |
 | iPhone Messages | Text, JSON Lines, attachments and the original database |
 
 ## Requirements

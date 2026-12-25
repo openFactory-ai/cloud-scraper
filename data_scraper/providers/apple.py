@@ -60,6 +60,7 @@ def decode_mailbox(name: str) -> str:
 class AppleProvider(data_scraper.providers.base.BaseProvider):
     name = "Apple"
     icon_name = "apple"
+    token_name = "apple"
     experimental = True
     supported_data_types = [DataType.EMAIL, DataType.CONTACTS, DataType.CALENDAR]
 

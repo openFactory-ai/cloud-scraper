@@ -13,15 +13,15 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Gtk, Adw, GLib, Gdk
 
-from data_scraper.providers.base import BaseProvider, DataType, ExportError, ExportProgress
+from data_scraper.providers.base import BaseProvider, DataType, ExportError
 from data_scraper.providers.composio import ComposioGmailProvider
 from data_scraper.providers.google import GoogleProvider
-from data_scraper.providers.microsoft import MicrosoftProvider
 from data_scraper.providers.apple import AppleProvider
 from data_scraper.iso_builder import IsoBuilder
 from data_scraper.widgets.provider_card import ProviderCard
 from data_scraper.widgets.progress_panel import ProgressPanel
 from data_scraper.widgets.iso_dialog import IsoDialog, choose_path
+import data_scraper.export
 import data_scraper.providers.icloud_photos
 import data_scraper.providers.iphone
 import data_scraper.widgets.apple_sign_in
@@ -61,7 +61,8 @@ _CSS = """
 
 
 class DataScraperWindow(Adw.ApplicationWindow):
-    def __init__(self, **kwargs):
+    def __init__(self, remote=None, **kwargs):
+        """`remote` is a data_scraper.remote.Remote to export to instead of a folder on this computer."""
         super().__init__(
             default_width=720,
             default_height=780,
@@ -70,22 +71,18 @@ class DataScraperWindow(Adw.ApplicationWindow):
         )
 
         self._dest_dir = Path.home() / "Downloads" / "cloud-export"
+        self._remote = remote
         self._exporting = False
         self._flashing = False
 
         # Providers
-        self._providers: list[BaseProvider] = [
-            ComposioGmailProvider(),
-            GoogleProvider(),
-            MicrosoftProvider(),
-            data_scraper.providers.icloud_photos.ICloudPhotosProvider(),
-            AppleProvider(),
-            data_scraper.providers.iphone.IPhoneProvider(),
-        ]
+        self._providers = data_scraper.export.providers()
         self._cards: list[ProviderCard] = []
 
         self._load_css()
         self._build_ui()
+        if remote:
+            self._follow_remote()
 
     def _load_css(self):
         css = Gtk.CssProvider()
@@ -180,7 +177,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         dest_row = Adw.ActionRow(
             title="Save to",
-            subtitle=str(self._dest_dir),
+            subtitle=self._destination,
         )
         dest_row.add_css_class("dest-row")
         self._dest_subtitle = dest_row
@@ -188,6 +185,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         choose_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER)
         choose_btn.add_css_class("flat")
         choose_btn.connect("clicked", self._on_choose_folder)
+        choose_btn.set_visible(not self._remote)
         dest_row.add_suffix(choose_btn)
         dest_group.add(dest_row)
 
@@ -212,6 +210,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         flash_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         flash_box.set_halign(Gtk.Align.CENTER)
         flash_box.set_margin_top(8)
+        flash_box.set_visible(not self._remote)
         content.append(flash_box)
 
         self._flash_btn = Gtk.Button(label="Flash to ISO")
@@ -224,6 +223,10 @@ class DataScraperWindow(Adw.ApplicationWindow):
         flash_hint.add_css_class("dim-label")
         flash_hint.add_css_class("caption")
         flash_box.append(flash_hint)
+
+    @property
+    def _destination(self) -> str:
+        return self._remote.address if self._remote else str(self._dest_dir)
 
     def _on_choose_folder(self, button):
         choose_path(self, "Choose Export Folder", Gtk.FileChooserAction.SELECT_FOLDER,
@@ -559,6 +562,30 @@ class DataScraperWindow(Adw.ApplicationWindow):
             )
             return
 
+        if self._remote:
+            def work():
+                self._remote.start(export_plan)
+                return self._remote.follow(self._progress.update)
+        else:
+            def work():
+                self._dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                return data_scraper.export.run(export_plan, self._dest_dir, self._progress.update)
+        self._run_export(work)
+
+    def _follow_remote(self):
+        """Show the export that is running on the other computer, or how the last one ended."""
+        def look():
+            try:
+                status = self._remote.status()
+            except ExportError as exc:
+                GLib.idle_add(self._show_toast, str(exc))
+                return
+            if status:
+                GLib.idle_add(self._run_export, lambda: self._remote.follow(self._progress.update))
+        threading.Thread(target=look, daemon=True).start()
+
+    def _run_export(self, work):
+        """Run `work` on a background thread. It returns what was saved and what was not."""
         self._exporting = True
         self._providers_box.set_sensitive(False)
         self._dest_subtitle.set_sensitive(False)
@@ -567,44 +594,21 @@ class DataScraperWindow(Adw.ApplicationWindow):
         self._flash_btn.set_sensitive(False)
         self._progress.show_progress()
 
-        total_types = sum(len(types) for _, types in export_plan)
-        completed = [0]
-
-        def progress_cb(p: ExportProgress):
-            try:
-                overall = (completed[0] + p.current / p.total) / total_types if p.total > 0 else None
-                self._progress.update(overall, p.message)
-            except Exception:
-                pass
-
         def export_thread():
-            saved = 0
-            failures = []
-            notes = []
             try:
-                self._dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                for provider, data_types in export_plan:
-                    for dt in data_types:
-                        label = f"{provider.name} ({dt.value})"
-                        try:
-                            results = provider.export_data([dt], self._dest_dir, progress_cb)
-                            if dt in results:
-                                saved += 1
-                            else:
-                                failures.append(label)
-                            notes.extend(provider.notes)
-                        except ExportError as e:
-                            failures.append(f"{label} — {e}")
-                        except Exception as e:
-                            log.error("Export failed for %s (%s)", label, type(e).__name__)
-                            failures.append(label)
-                        completed[0] += 1
+                result = work()
+            except ExportError as exc:
+                result = {"saved": 0, "failures": [str(exc)], "notes": []}
             except OSError:
-                failures.append("Unable to open the destination folder")
-            finally:
-                GLib.idle_add(self._on_export_done, saved, failures, notes)
+                result = {"saved": 0, "failures": ["Unable to open the destination folder"], "notes": []}
+            GLib.idle_add(self._on_export_done, result["saved"], result["failures"], result["notes"])
 
         threading.Thread(target=export_thread, daemon=True).start()
+        return GLib.SOURCE_REMOVE
+
+    def _show_toast(self, message):
+        self._toast_overlay.add_toast(Adw.Toast(title=message))
+        return GLib.SOURCE_REMOVE
 
     def _on_export_done(self, saved: int, failures: list[str], notes: list[str]):
         self._exporting = False
@@ -615,7 +619,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         self._export_btn.set_sensitive(True)
         self._export_btn.set_label("Start Export")
         self._flash_btn.set_sensitive(True)
-        message = f"Saved {saved} data type(s) to {self._dest_dir}"
+        message = f"Saved {saved} data type(s) to {self._destination}"
         if failures:
             message += "\nNot complete: " + "\n".join(failures)
         if notes:

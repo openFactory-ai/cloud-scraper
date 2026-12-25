@@ -48,6 +48,14 @@ class ComposioGmailProvider(BaseProvider):
         self._token = self._connection_id = None
         super().disconnect()
 
+    def hand_over(self):
+        return self._authenticated and {"token": self._token, "connection": self._connection_id, "account": self._user_email}
+
+    def take_over(self, sign_in):
+        self._token, self._connection_id, self._user_email = sign_in["token"], sign_in["connection"], sign_in["account"]
+        self._authenticated = True
+        return True
+
     def _request(self, path, body=None):
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
         try:

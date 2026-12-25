@@ -78,6 +78,9 @@ def _seconds(duration: str | None, default: float) -> float:
 class GoogleProvider(data_scraper.providers.base.BaseProvider):
     name = "Google"
     icon_name = "google"
+    token_name = "google"
+    # Google opens its photo picker in the browser.
+    local_data_types = (DataType.PHOTOS,)
     supported_data_types = list(TYPE_SCOPES)
 
     def __init__(self):
@@ -121,7 +124,7 @@ class GoogleProvider(data_scraper.providers.base.BaseProvider):
         if not HAS_SDK:
             self.last_error = "The Google sign-in library is missing. Reinstall Cloud Scraper."
             return False
-        if self._restore() or self._sign_in(progress):
+        if self._restore() or (not self._unattended and self._sign_in(progress)):
             session = requests.Session()
             session.auth = data_scraper.utils.http.BearerAuth(self._token, _DOMAINS)
             self._http = data_scraper.utils.http.Client("Google", session)

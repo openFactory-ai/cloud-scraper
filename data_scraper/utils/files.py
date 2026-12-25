@@ -1,15 +1,19 @@
 """Private, collision-free output files and an account of what is missing."""
 
 import contextlib
+import errno
 import hashlib
 import os
 import pathlib
 import re
+import shutil
 import unicodedata
 
 import data_scraper.providers.base
 
 _REPORT_NAME = "not-saved.txt"
+# Other programs fail on a disk without any free space.
+_RESERVE = 10 ** 9
 
 
 def safe_name(name: str | None, fallback: str = "untitled", limit: int = 120) -> str:
@@ -65,6 +69,9 @@ def unused(path: pathlib.Path) -> pathlib.Path:
 @contextlib.contextmanager
 def replacing(target: pathlib.Path):
     """Write a private file that appears under its name only once complete."""
+    disk = shutil.disk_usage(target.parent)
+    if disk.free < min(_RESERVE, disk.total // 20):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
     partial = target.with_name(f".{short_id(target.name)}.part")
     try:
         with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as output:

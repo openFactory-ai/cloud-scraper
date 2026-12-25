@@ -1,5 +1,5 @@
 Name:           cloud-scraper
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Export personal cloud data to local files
 License:        AGPL-3.0-only
@@ -13,6 +13,7 @@ Requires:       python3-requests
 Requires:       python3-cryptography
 Requires:       python3-keyring
 Requires:       usbmuxd
+Requires:       openssh-clients
 %if 0%{?suse_version}
 Requires:       typelib-1_0-Gtk-4_0
 Requires:       typelib-1_0-Adw-1
@@ -49,6 +50,10 @@ bash setup.sh --package "%{buildroot}"
 %{_bindir}/cloud-scraper
 
 %changelog
+* Thu Dec 24 2026 OpenFactory <dev@openfactory.tech> - 0.5.0-1
+- Export on another computer over SSH, with the sign-ins made on this one.
+- Stop before the disk is full, and say so.
+
 * Thu Dec 24 2026 OpenFactory <dev@openfactory.tech> - 0.4.0-1
 - Export the iCloud photo library after signing in on Apple's own page.
 - Export iMessage and SMS from an iPhone over USB or from its backup.
