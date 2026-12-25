@@ -79,6 +79,8 @@ def _open(database: pathlib.Path) -> sqlite3.Connection:
 class IPhoneProvider(data_scraper.providers.base.BaseProvider):
     name = "iPhone Messages"
     icon_name = "phone-symbolic"
+    key = "iphone"
+    saves_sign_in = False
     experimental = True
     supported_data_types = [DataType.MESSAGES]
     local_data_types = (DataType.MESSAGES,)

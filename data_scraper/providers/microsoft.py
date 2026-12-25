@@ -83,7 +83,8 @@ def _instant(value: str) -> datetime.datetime:
 class MicrosoftProvider(data_scraper.providers.base.BaseProvider):
     name = "Microsoft"
     icon_name = "microsoft"
-    token_name = "microsoft"
+    key = "microsoft"
+    client_hint = "ID"
     supported_data_types = [DataType.EMAIL, DataType.CONTACTS, DataType.CALENDAR, DataType.DRIVE]
 
     def __init__(self):
@@ -135,7 +136,7 @@ class MicrosoftProvider(data_scraper.providers.base.BaseProvider):
             if saved.get("client_id") == client_id and saved.get("cache"):
                 self._cache.deserialize(saved["cache"])
             self._app = msal.PublicClientApplication(client_id, authority=AUTHORITY, token_cache=self._cache)
-            if not self._silent_token() and (self._unattended or not self._sign_in(progress)):
+            if not self._silent_token() and (self.unattended or not self._sign_in(progress)):
                 return False
         except (requests.RequestException, ValueError):
             self.last_error = "Could not reach Microsoft. Check your connection and retry."

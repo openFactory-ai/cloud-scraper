@@ -49,6 +49,14 @@ def load_token(provider: str) -> dict | None:
     return None
 
 
+def is_kept(provider: str) -> bool:
+    """Whether the desktop keyring holds the sign-in for later."""
+    try:
+        return HAS_KEYRING and bool(keyring.get_password(_SERVICE, provider))
+    except keyring.errors.KeyringError:
+        return False
+
+
 def delete_token(provider: str) -> None:
     """Remove a stored token for a provider."""
     _session.pop(provider, None)

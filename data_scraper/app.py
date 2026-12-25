@@ -1,41 +1,29 @@
 """Adw.Application subclass for Data Scraper."""
 
-import sys
-
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gio, GLib
+from gi.repository import Adw, Gdk, Gio
 
-import data_scraper.providers.base
-import data_scraper.remote
 from data_scraper import APP_ID
 from data_scraper.window import DataScraperWindow
 
 
+def has_display() -> bool:
+    """Whether a window can open, which is not the case on most servers."""
+    return Gdk.Display.get_default() is not None
+
+
 class DataScraperApp(Adw.Application):
-    def __init__(self):
+    def __init__(self, remote=None):
         super().__init__(
             application_id=APP_ID,
-            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
+            # A window for another computer opens next to one that exports to this computer.
+            flags=Gio.ApplicationFlags.NON_UNIQUE if remote else Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
-        self._remote = None
-        self.add_main_option("remote", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
-                             "Export on another computer over SSH, with the sign-ins made here", "HOST:FOLDER")
-
-    def do_handle_local_options(self, options):
-        address = options.lookup_value("remote")
-        if address:
-            try:
-                self._remote = data_scraper.remote.Remote(address.get_string())
-            except data_scraper.providers.base.ExportError as exc:
-                print(exc, file=sys.stderr)
-                return 2
-            # Open a window of its own next to one that exports to this computer.
-            self.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
-        return -1
+        self._remote = remote
 
     def do_activate(self):
         win = self.props.active_window

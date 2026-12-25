@@ -78,7 +78,8 @@ def _seconds(duration: str | None, default: float) -> float:
 class GoogleProvider(data_scraper.providers.base.BaseProvider):
     name = "Google"
     icon_name = "google"
-    token_name = "google"
+    key = "google"
+    client_hint = "FILE"
     # Google opens its photo picker in the browser.
     local_data_types = (DataType.PHOTOS,)
     supported_data_types = list(TYPE_SCOPES)
@@ -107,10 +108,10 @@ class GoogleProvider(data_scraper.providers.base.BaseProvider):
     def needs_setup(self) -> bool:
         return self.client_config() is None
 
-    def save_client(self, source: pathlib.Path) -> None:
+    def save_client(self, source: pathlib.Path | str) -> None:
         """Keep a copy of the client file downloaded from Google Cloud Console."""
         try:
-            content = source.read_bytes()
+            content = pathlib.Path(source).expanduser().read_bytes()
             valid = bool(json.loads(content)["installed"]["client_id"])
         except (OSError, ValueError, KeyError, TypeError):
             valid = False
@@ -124,7 +125,7 @@ class GoogleProvider(data_scraper.providers.base.BaseProvider):
         if not HAS_SDK:
             self.last_error = "The Google sign-in library is missing. Reinstall Cloud Scraper."
             return False
-        if self._restore() or (not self._unattended and self._sign_in(progress)):
+        if self._restore() or (not self.unattended and self._sign_in(progress)):
             session = requests.Session()
             session.auth = data_scraper.utils.http.BearerAuth(self._token, _DOMAINS)
             self._http = data_scraper.utils.http.Client("Google", session)

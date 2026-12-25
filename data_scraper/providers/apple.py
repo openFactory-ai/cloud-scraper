@@ -57,10 +57,13 @@ def decode_mailbox(name: str) -> str:
     return re.sub(r"&([^-]*)-", decode, name)
 
 
+PASSWORD_PAGE = "https://account.apple.com/account/manage"
+
+
 class AppleProvider(data_scraper.providers.base.BaseProvider):
     name = "Apple"
     icon_name = "apple"
-    token_name = "apple"
+    key = "apple"
     experimental = True
     supported_data_types = [DataType.EMAIL, DataType.CONTACTS, DataType.CALENDAR]
 

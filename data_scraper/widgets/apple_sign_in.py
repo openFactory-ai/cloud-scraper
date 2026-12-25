@@ -9,7 +9,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 try:
     gi.require_version("WebKit", "6.0")
@@ -17,8 +17,10 @@ try:
 except (ImportError, ValueError):
     WebKit = None
 
+import data_scraper
 import data_scraper.providers.icloud_photos
 
+MISSING = "WebKitGTK 6.0 is missing. Install it to open Apple's sign-in page"
 _CHECK_SECONDS = 3
 _HINT = ("You are signing in on Apple's own page. Cloud Scraper never sees your password. "
          "This window closes by itself when your photo library opens.")
@@ -105,3 +107,21 @@ class AppleSignInWindow(Adw.Window):
         self._closed = True
         GLib.source_remove(self._timer)
         self._on_done(success)
+
+
+def run(provider) -> bool:
+    """Show only the sign-in page, for the command line. Returns whether the person signed in."""
+    if WebKit is None:
+        provider.last_error = MISSING
+        return False
+
+    def show(app):
+        window = AppleSignInWindow(None, provider, lambda success: None)
+        window.set_application(app)
+        window.present()
+
+    app = Adw.Application(application_id=f"{data_scraper.APP_ID}.SignIn", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app.connect("activate", show)
+    if app.run([]):
+        provider.last_error = "Could not open a window for Apple's sign-in page"
+    return provider.is_authenticated

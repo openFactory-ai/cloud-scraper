@@ -30,7 +30,7 @@ class Fake(photos.ICloudPhotosProvider):
     def authenticate(self, progress=None):
         assert not storage.HAS_KEYRING
         self.last_error = "Refused."
-        self._authenticated = storage.load_token(self.token_name) == {"cookies": "good"}
+        self._authenticated = storage.load_token(self.key) == {"cookies": "good"}
         return self._authenticated
     def _export_photos(self, folder, progress):
         progress(photos.ExportProgress(photos.DataType.PHOTOS, 1, 2, "Saved 1 of 2 photos"))
@@ -69,9 +69,10 @@ class RemoteTest(unittest.TestCase):
         self.enterContext(unittest.mock.patch.dict(data_scraper.utils.storage._session, clear=True))
         self.enterContext(unittest.mock.patch.object(data_scraper.remote, "_POLL_SECONDS", 0.05))
         self.addCleanup((self.home / "gate").touch)
+        self.start = 'cd && exec "$PYTHON" "$HOME/job.py" "$HOME/.cache/cloud-scraper/app"'
         self.providers = {provider.name: provider for provider in data_scraper.export.providers()}
         self.photos = self.providers["iCloud Photos"], [DataType.PHOTOS]
-        self.remote = data_scraper.remote.Remote("server:exports/cloud")
+        self.remote = data_scraper.remote.Remote.parse("server:exports/cloud")
 
     def sign_in(self, cookies="good"):
         data_scraper.utils.storage.store_token("icloud-photos", {"cookies": cookies})
@@ -95,7 +96,6 @@ class RemoteTest(unittest.TestCase):
                 (self.home / "gate").touch()
 
         self.assertEqual(self.remote.follow(progress), {"saved": 1, "failures": [], "notes": ["a note"]})
-        self.assertIn("You can close this window", messages[0] + messages[1])
         self.assertTrue((self.home / "exports/cloud/photo").exists())
         self.assertFalse(self.remote.status()["running"])
         self.assertEqual(set((self.home / "hosts").read_text().split()), {"server"})
@@ -110,6 +110,25 @@ class RemoteTest(unittest.TestCase):
             self.remote.start([self.photos])
         self.assertIsNone(self.remote.status())
 
+    def test_stopping(self):
+        self.assertFalse(self.remote.stop())
+        self.sign_in()
+        self.remote.start([self.photos])
+        self.assertRegex(self.remote.status()["started"], r"^\d{4}-\d\d-\d\d \d\d:\d\d")
+        self.assertTrue(self.remote.stop())
+        self.assertIn("Stopped before the end", self.remote.follow(lambda *_: None)["failures"][0])
+
+    def test_background_of_this_computer(self):
+        here = data_scraper.remote.Remote("", str(self.home / "here"))
+        self.assertIsNone(here.status())
+        self.sign_in()
+        with unittest.mock.patch.object(data_scraper.remote, "_START", self.start):
+            here.start([self.photos])
+        (self.home / "gate").touch()
+        self.assertEqual(here.follow(lambda *_: None)["failures"], [])
+        self.assertTrue((self.home / "here/photo").exists())
+        self.assertFalse((self.home / "hosts").exists())
+
     def test_an_export_that_dies_is_reported(self):
         self.sign_in()
         self.remote.start([self.photos])
@@ -121,7 +140,7 @@ class RemoteTest(unittest.TestCase):
 
     def test_what_has_to_stay_on_this_computer(self):
         for name, kind in (("Google", DataType.PHOTOS), ("iPhone Messages", DataType.MESSAGES)):
-            with self.assertRaisesRegex(ExportError, "only be exported to this computer"):
+            with self.assertRaisesRegex(ExportError, "needs you at this computer"):
                 self.remote.start([(self.providers[name], [kind])])
         with self.assertRaisesRegex(ExportError, "Connect Apple again"):
             self.remote.start([(self.providers["Apple"], [DataType.EMAIL])])
@@ -129,8 +148,8 @@ class RemoteTest(unittest.TestCase):
     def test_addresses(self):
         for address in ("server", "-oProxyCommand=x:/y", ":/data", "server:", "a b:/data"):
             with self.assertRaises(ExportError):
-                data_scraper.remote.Remote(address)
-        self.assertEqual(data_scraper.remote.Remote("me@server.lan:/a b/c").folder, "/a b/c")
+                data_scraper.remote.Remote.parse(address)
+        self.assertEqual(data_scraper.remote.Remote.parse("me@server.lan:/a b/c").folder, "/a b/c")
 
     def test_accounts_continue_without_asking(self):
         with unittest.mock.patch("webbrowser.open") as browser, \

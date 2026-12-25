@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import pathlib
+import signal
 import sys
 import time
 
@@ -63,19 +64,27 @@ def main() -> int | str:
     except OSError as exc:
         return f"Could not open {folder}: {exc.strerror}"
 
+    started = time.strftime("%Y-%m-%d %H:%M %Z")
     written = 0.0
+
+    def report(**details):
+        _report(folder=str(folder), started=started, **details)
 
     def progress(fraction, message):
         nonlocal written
         if time.monotonic() - written > _WRITE_SECONDS:
             written = time.monotonic()
-            _report(folder=str(folder), fraction=fraction, message=message)
+            report(fraction=fraction, message=message)
 
-    _report(folder=str(folder), fraction=None, message="Starting export…")
+    report(fraction=None, message="Starting export…")
     _detach()
     print(os.getpid(), file=lock, flush=True)
-    result = data_scraper.export.run(plan, folder, progress, attempts=_ATTEMPTS)
-    _report(folder=str(folder), fraction=1, message="", result=result)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    try:
+        result = data_scraper.export.run(plan, folder, progress, attempts=_ATTEMPTS)
+    except SystemExit:
+        result = {"saved": 0, "failures": ["Stopped before the end. Export again to continue."], "notes": []}
+    report(fraction=1, message="", result=result)
     return 0
 
 

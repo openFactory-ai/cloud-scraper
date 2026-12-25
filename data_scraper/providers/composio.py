@@ -37,6 +37,8 @@ class ComposioUnavailable(ComposioError):
 class ComposioGmailProvider(BaseProvider):
     name = "Gmail via Composio"
     icon_name = "mail-unread-symbolic"
+    key = "composio"
+    saves_sign_in = False
     supported_data_types = [DataType.EMAIL]
 
     def __init__(self):
@@ -133,6 +135,9 @@ class ComposioGmailProvider(BaseProvider):
     def authenticate(self, progress=lambda message: None) -> bool:
         self.disconnect()
         self.last_error = None
+        if self.unattended:
+            self.last_error = "Each export needs your approval in the browser."
+            return False
         try:
             self._sign_in(progress)
             account = self._gmail_account(progress)

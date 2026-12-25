@@ -22,13 +22,13 @@ from data_scraper.widgets.provider_card import ProviderCard
 from data_scraper.widgets.progress_panel import ProgressPanel
 from data_scraper.widgets.iso_dialog import IsoDialog, choose_path
 import data_scraper.export
+import data_scraper.providers.apple
 import data_scraper.providers.icloud_photos
 import data_scraper.providers.iphone
 import data_scraper.widgets.apple_sign_in
 
 log = logging.getLogger(__name__)
 
-_APPLE_ACCOUNT = "https://account.apple.com/account/manage"
 
 _CSS = """
 .cloud-scraper-window {
@@ -62,7 +62,7 @@ _CSS = """
 
 class DataScraperWindow(Adw.ApplicationWindow):
     def __init__(self, remote=None, **kwargs):
-        """`remote` is a data_scraper.remote.Remote to export to instead of a folder on this computer."""
+        """`remote` is the other computer to export on, as a data_scraper.remote.Remote."""
         super().__init__(
             default_width=720,
             default_height=780,
@@ -354,7 +354,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
     def _show_icloud_page(self, provider, card):
         """Open Apple's sign-in page in a window of the app."""
         if data_scraper.widgets.apple_sign_in.WebKit is None:
-            provider.last_error = "WebKitGTK 6.0 is missing. Install it to open Apple's sign-in page"
+            provider.last_error = data_scraper.widgets.apple_sign_in.MISSING
             self._on_auth_done(provider, card, False)
             return
         card.set_sensitive(False)
@@ -423,7 +423,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         box.append(mail_entry)
 
         site = Gtk.Button(label="Open Apple's Page Again")
-        site.connect("clicked", lambda _: webbrowser.open(_APPLE_ACCOUNT))
+        site.connect("clicked", lambda _: webbrowser.open(data_scraper.providers.apple.PASSWORD_PAGE))
         box.append(site)
 
         dialog.set_extra_child(box)
@@ -447,7 +447,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
 
         dialog.connect("response", on_response)
         dialog.present()
-        webbrowser.open(_APPLE_ACCOUNT)
+        webbrowser.open(data_scraper.providers.apple.PASSWORD_PAGE)
 
     def _on_auth_done(self, provider: BaseProvider, card: ProviderCard, success: bool):
         card.refresh()
@@ -565,7 +565,7 @@ class DataScraperWindow(Adw.ApplicationWindow):
         if self._remote:
             def work():
                 self._remote.start(export_plan)
-                return self._remote.follow(self._progress.update)
+                return self._remote.follow(self._show_remote)
         else:
             def work():
                 self._dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -581,8 +581,11 @@ class DataScraperWindow(Adw.ApplicationWindow):
                 GLib.idle_add(self._show_toast, str(exc))
                 return
             if status:
-                GLib.idle_add(self._run_export, lambda: self._remote.follow(self._progress.update))
+                GLib.idle_add(self._run_export, lambda: self._remote.follow(self._show_remote))
         threading.Thread(target=look, daemon=True).start()
+
+    def _show_remote(self, fraction, message):
+        self._progress.update(fraction, f"{message}\nThis runs on {self._remote.name}. You can close this window.")
 
     def _run_export(self, work):
         """Run `work` on a background thread. It returns what was saved and what was not."""

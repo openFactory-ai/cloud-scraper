@@ -90,7 +90,7 @@ def _taken(fields: dict) -> datetime.datetime | None:
 class ICloudPhotosProvider(data_scraper.providers.base.BaseProvider):
     name = "iCloud Photos"
     icon_name = "image-x-generic-symbolic"
-    token_name = "icloud-photos"
+    key = "icloud-photos"
     experimental = True
     supported_data_types = [DataType.PHOTOS]
 
@@ -150,8 +150,8 @@ class ICloudPhotosProvider(data_scraper.providers.base.BaseProvider):
         return True
 
     def disconnect(self) -> None:
-        if self._authenticated:
-            threading.Thread(target=self._sign_out, args=(self._session, dict(self._params)), daemon=True).start()
+        if self._authenticated or self.authenticate():
+            threading.Thread(target=self._sign_out, args=(self._session, dict(self._params))).start()
         super().disconnect()
         self._http = self._session = None
         data_scraper.utils.storage.delete_token("icloud-photos")

@@ -5,7 +5,7 @@
 <h1 align="center">Cloud Scraper</h1>
 
 <p align="center">
-  Cloud data export GUI — download your personal data from Google, Microsoft, Apple and your iPhone.<br>
+  Download your personal data from Google, Microsoft, Apple and your iPhone, in a window or on the command line.<br>
   Built by <a href="https://openfactory.tech">OpenFactory</a>
 </p>
 
@@ -49,6 +49,34 @@ cloud-scraper
 # If running from source
 venv/bin/python -m data_scraper
 ```
+
+This opens the window. Add a command to work in the terminal instead.
+
+## Command line
+
+```bash
+cloud-scraper accounts                                # what you can export, and where you are signed in
+cloud-scraper connect icloud-photos                   # sign in once
+cloud-scraper export icloud-photos google:email,drive # wait until these are saved
+cloud-scraper export --to /data/export                # every connected account
+cloud-scraper status --follow                         # watch an export in the background
+cloud-scraper disconnect icloud-photos
+```
+
+| Account | Data | Sign-in |
+|---------|------|---------|
+| `composio` | `email` | Approved in your browser at every export |
+| `google` | `email`, `contacts`, `calendar`, `drive`, `photos` | Your browser. First run `connect google --client FILE` |
+| `microsoft` | `email`, `contacts`, `calendar`, `drive` | Your browser. First run `connect microsoft --client ID` |
+| `icloud-photos` | `photos` | Apple's page in a small window |
+| `apple` | `email`, `contacts`, `calendar` | App-specific password, asked in the terminal |
+| `iphone` | `messages` | A connected iPhone, or `--iphone-backup FOLDER` |
+
+- The window and the command line share the saved sign-ins. [Provider Setup](#provider-setup) explains the one-time setup for Google and Microsoft.
+- `--background` returns once the export is running. `status` shows how far it is and `stop` ends it. The next export to the same folder continues.
+- Google's photos are left out unless you name `google:photos`, because you pick them each time.
+- The exit code is 0 when everything was saved, and 1 when something is missing. `accounts` and `status` can print JSON with `--json`.
+- Without a terminal, for example in a timer, the saved sign-ins are used and nobody is asked.
 
 ## Provider Setup
 
@@ -118,16 +146,18 @@ Messages isn't on icloud.com and its iCloud copy is end-to-end encrypted, so the
 Use this for a server with more space or a faster connection. You sign in on the computer in front of you, and the export runs on the other one.
 
 ```bash
-cloud-scraper --remote server:/data/cloud-export
+cloud-scraper --remote server:/data/cloud-export                       # in the window
+cloud-scraper export icloud-photos --remote server:/data/cloud-export  # or in the terminal
 ```
 
 1. `ssh server` must work without asking for a password. The server needs Python 3.11+ with `requests` and `cryptography`. Cloud Scraper copies itself there, so it doesn't have to be installed.
-2. Select **Connect** on each account as usual. The sign-in pages open in your own browser.
-3. Select **Start Export**. The app sends the sign-ins over SSH and shows the progress. You can close the window or turn this computer off. Run the same command again to see how far it is or how it ended.
+2. Connect each account as usual. The sign-in pages open on the computer in front of you.
+3. Start the export. The app sends the sign-ins over SSH and shows the progress. You can then close the window, close the lid or turn this computer off.
+4. To see how far it is or how it ended, open the window with the same `--remote` again, or run `cloud-scraper status --remote server --follow`. `cloud-scraper stop --remote server` ends it.
 
-The server keeps the sign-ins in memory only, until the export ends. **Disconnect** can end the sign-in there as well, so wait until the export is done. Incomplete parts are repeated without you. Photos you pick at Google and iPhone Messages need this computer and can't run there. To stop an export, run `ssh server pkill -f remote_job.py`.
+The server keeps the sign-ins in memory only, until the export ends. **Disconnect** can end the sign-in there as well, so wait until the export is done. Incomplete parts are repeated without you. Photos you pick at Google and iPhone Messages need this computer and can't run there.
 
-This replaces sign-in with a device code, which Google [doesn't allow](https://developers.google.com/identity/protocols/oauth2/limited-input-device#allowedscopes) for Gmail, contacts, calendars and a whole Drive.
+This takes the place of sign-in with a device code, which Google [doesn't allow](https://developers.google.com/identity/protocols/oauth2/limited-input-device#allowedscopes) for Gmail, contacts, calendars and a whole Drive.
 
 ## Export Formats
 

@@ -41,8 +41,12 @@ class BaseProvider(abc.ABC):
     icon_name: str = ""
     supported_data_types: list[DataType] = []
     experimental: bool = False
-    # Name under which the sign-in is saved.
-    token_name: str = ""
+    # Name on the command line and of the saved sign-in.
+    key: str = ""
+    # Whether a sign-in can be continued later.
+    saves_sign_in: bool = True
+    # What save_client() needs from people, for services without a shared app registration.
+    client_hint: str = ""
     # Data that needs the person or a device at this computer during the export.
     local_data_types: tuple[DataType, ...] = ()
 
@@ -53,7 +57,7 @@ class BaseProvider(abc.ABC):
         # Remarks about the last export that are not failures.
         self.notes: list[str] = []
         # Whether nobody is there to sign in, as in an export on another computer.
-        self._unattended = False
+        self.unattended = False
 
     @property
     def is_authenticated(self) -> bool:
@@ -75,12 +79,12 @@ class BaseProvider(abc.ABC):
 
     def hand_over(self) -> dict | None:
         """Return the sign-in for use on another computer."""
-        return data_scraper.utils.storage.load_token(self.token_name)
+        return data_scraper.utils.storage.load_token(self.key)
 
     def take_over(self, sign_in: dict) -> bool:
         """Continue a sign-in from another computer, without asking the person."""
-        self._unattended = True
-        data_scraper.utils.storage.store_token(self.token_name, sign_in)
+        self.unattended = True
+        data_scraper.utils.storage.store_token(self.key, sign_in)
         return self.authenticate()
 
     def renew(self) -> bool:
